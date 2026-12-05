@@ -1,0 +1,697 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { ExplorerStore } from './store.js';
+
+export const APP_RESOURCE_URI = 'ui://code-explorer/app.html';
+export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+
+const APP_ONLY_META = { ui: { visibility: ['app'] } } as const;
+const MODEL_ONLY_META = { ui: { visibility: ['model'] } } as const;
+
+export interface CreateExplorerServerOptions {
+  dataDir: string;
+  workspaceRootArg?: string;
+  appHtmlPath?: string;
+}
+
+function defaultAppHtmlPath(): string {
+  if (process.env.CODE_EXPLORER_APP_HTML) {
+    return process.env.CODE_EXPLORER_APP_HTML;
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, '..', '..', 'ui', 'dist', 'index.html');
+}
+
+function isDisallowedGlobalRoot(candidate: string): boolean {
+  try {
+    const real = fs.realpathSync(candidate);
+    const home = fs.realpathSync(os.homedir());
+    return real === '/' || real === home;
+  } catch {
+    return true;
+  }
+}
+
+function parseFileRootUri(uri: string): string | null {
+  if (!uri.startsWith('file://')) return null;
+  try {
+    const fsPath = fileURLToPath(uri);
+    const real = fs.realpathSync(fsPath);
+    if (!fs.statSync(real).isDirectory() || isDisallowedGlobalRoot(real)) {
+      return null;
+    }
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function jsonResult(data: unknown, summaryText?: string) {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: summaryText ?? JSON.stringify(data),
+      },
+    ],
+    structuredContent:
+      data !== null && typeof data === 'object' && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : { value: data },
+  };
+}
+
+function errorResult(err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: message }],
+  };
+}
+
+const CitationInputSchema = z.object({
+  filePath: z.string(),
+  startLine: z.number().int(),
+  endLine: z.number().int(),
+  symbol: z.string().optional(),
+});
+
+export function createExplorerServer(options: CreateExplorerServerOptions): {
+  mcpServer: McpServer;
+  store: ExplorerStore;
+} {
+  const mcpServer = new McpServer(
+    { name: 'code-explorer', version: '0.1.0' },
+    { capabilities: { resources: {}, tools: {} } },
+  );
+
+  const getHostRoots = async (): Promise<string[]> => {
+    const roots: string[] = [];
+    try {
+      const res = await mcpServer.server.listRoots();
+      for (const r of res.roots ?? []) {
+        const parsed = parseFileRootUri(r.uri);
+        if (parsed && !roots.includes(parsed)) {
+          roots.push(parsed);
+        }
+      }
+    } catch {
+      // Host does not support roots/list or not connected yet
+    }
+
+    if (roots.length === 0 && options.workspaceRootArg) {
+      try {
+        const realArg = fs.realpathSync(options.workspaceRootArg);
+        if (fs.statSync(realArg).isDirectory() && !isDisallowedGlobalRoot(realArg)) {
+          roots.push(realArg);
+        }
+      } catch {
+        // Ignore invalid --workspace-root
+      }
+    }
+
+    return roots;
+  };
+
+  const store = new ExplorerStore({
+    dataDir: options.dataDir,
+    getHostRoots,
+  });
+
+  const htmlPath = options.appHtmlPath ?? defaultAppHtmlPath();
+
+  mcpServer.registerResource(
+    'code-explorer-ui',
+    APP_RESOURCE_URI,
+    {
+      title: 'Code Explorer UI',
+      description: 'Interactive Concept Tree branching discussion UI',
+      mimeType: APP_MIME_TYPE,
+      _meta: { ui: { prefersBorder: false } },
+    },
+    async () => {
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      return {
+        contents: [
+          {
+            uri: APP_RESOURCE_URI,
+            mimeType: APP_MIME_TYPE,
+            text: html,
+          },
+        ],
+      };
+    },
+  );
+
+  // Entrypoint tool (aux_pane + global)
+  mcpServer.registerTool(
+    'open_code_explorer',
+    {
+      title: 'Code Explorer',
+      description: 'Open the interactive tree-structured Code Explorer workspace.',
+      inputSchema: {
+        subjectId: z.string().optional(),
+        nodeId: z.string().optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_RESOURCE_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'Code Explorer' },
+            { type: 'global', title: 'Code Explorer' },
+          ],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const [index, hostRoots, dispatchState] = await Promise.all([
+          store.listSubjects(),
+          getHostRoots(),
+          store.getGlobalDispatchState(),
+        ]);
+        const targetSubjectId = args.subjectId ?? index.activeSubjectId;
+        let activeSubject = null;
+        if (targetSubjectId) {
+          try {
+            const targetNodeId = args.nodeId ?? index.activeNodeId ?? undefined;
+            activeSubject = await store.getSubject(targetSubjectId, targetNodeId);
+          } catch {
+            activeSubject = null;
+          }
+        }
+        return jsonResult(
+          {
+            index,
+            hostRoots,
+            dispatchState,
+            activeSubject,
+          },
+          `Code Explorer opened (${index.subjects.length} subject(s)).`,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // --- App-only tools (["app"]) ---
+
+  mcpServer.registerTool(
+    'get_host_roots',
+    {
+      description: 'Return validated workspace roots exposed by the MCP host.',
+      inputSchema: {},
+      _meta: APP_ONLY_META,
+    },
+    async () => {
+      try {
+        return jsonResult({ hostRoots: await getHostRoots() });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'list_subjects',
+    {
+      description: 'List saved subjects, active selection, and global worker dispatch state.',
+      inputSchema: {},
+      _meta: APP_ONLY_META,
+    },
+    async () => {
+      try {
+        const [index, dispatchState, hostRoots] = await Promise.all([
+          store.listSubjects(),
+          store.getGlobalDispatchState(),
+          getHostRoots(),
+        ]);
+        return jsonResult({ index, dispatchState, hostRoots });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'get_subject',
+    {
+      description: 'Get full subject tree with staleness evaluated only on activeNodeId.',
+      inputSchema: {
+        subjectId: z.string(),
+        activeNodeId: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, activeNodeId }) => {
+      try {
+        const subject = await store.getSubject(subjectId, activeNodeId);
+        return jsonResult({ subject });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'get_subject_status',
+    {
+      description: 'Lightweight polling snapshot of node statuses, verification dots, and global slots.',
+      inputSchema: {
+        subjectId: z.string(),
+        activeNodeId: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, activeNodeId }) => {
+      try {
+        const status = await store.getSubjectStatus(subjectId, activeNodeId);
+        return jsonResult(status);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'get_node',
+    {
+      description: 'Get a single node with fresh stat-cached verification status.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const node = await store.getNode(subjectId, nodeId);
+        return jsonResult({ node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'create_subject',
+    {
+      description: 'Create a new subject with its root node in queued status.',
+      inputSchema: {
+        initialQuestion: z.string(),
+        workspaceRoot: z.string().optional(),
+        title: z.string().optional(),
+        grounding: z.enum(['codebase', 'conceptual']).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const created = await store.createSubject(args);
+        return jsonResult(created);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'create_pending_node',
+    {
+      description: 'Create a pending child node in queued status or reuse matching concept child.',
+      inputSchema: {
+        subjectId: z.string(),
+        parentId: z.string(),
+        question: z.string(),
+        title: z.string().optional(),
+        grounding: z.enum(['codebase', 'conceptual']).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const res = await store.createPendingNode(args);
+        return jsonResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'mark_node_verifying',
+    {
+      description: 'Snapshot ready state and queue an existing node for adversarial Re-verify.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const node = await store.markNodeVerifying(subjectId, nodeId);
+        return jsonResult({ node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'mark_node_dispatched',
+    {
+      description: 'Atomically transition a queued node to active if globalActiveSlotCount < 2.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+        attemptId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId, attemptId }) => {
+      try {
+        const res = await store.markNodeDispatched(subjectId, nodeId, attemptId);
+        return jsonResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'retry_node_work',
+    {
+      description: 'Rotate attemptId and re-queue an errored or slow node.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const node = await store.retryNodeWork(subjectId, nodeId);
+        return jsonResult({ node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'mark_node_error',
+    {
+      description: 'Record a dispatch failure on a node and free its worker slot.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+        attemptId: z.string(),
+        errorMessage: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId, attemptId, errorMessage }) => {
+      try {
+        const node = await store.markNodeError(subjectId, nodeId, attemptId, errorMessage);
+        return jsonResult({ node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'cancel_node_work',
+    {
+      description: 'Cancel queued, active, or errored node work (removing child, restoring verify, or deleting pending root).',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const node = await store.cancelNodeWork(subjectId, nodeId);
+        return jsonResult({ cancelled: true, restoredNode: node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'prune_subtree',
+    {
+      description: 'Prune a non-root node and its descendants, returning an undo snapshot.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const snapshot = await store.pruneSubtree(subjectId, nodeId);
+        return jsonResult({ snapshot });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'restore_subtree',
+    {
+      description: 'Restore a pruned subtree from the bounded in-memory undo buffer.',
+      inputSchema: {
+        undoToken: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ undoToken }) => {
+      try {
+        const subject = await store.restoreSubtree(undoToken);
+        return jsonResult({ subject });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'delete_subject',
+    {
+      description: 'Delete a saved subject and its tree.',
+      inputSchema: {
+        subjectId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId }) => {
+      try {
+        await store.deleteSubject(subjectId);
+        return jsonResult({ deleted: true, subjectId });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'export_subject_json',
+    {
+      description: 'Export a subject tree as formatted JSON.',
+      inputSchema: {
+        subjectId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId }) => {
+      try {
+        const json = await store.exportSubjectJson(subjectId);
+        return jsonResult({ json });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'import_subject_json',
+    {
+      description: 'Validate and import a subject JSON payload with optional host-root rebasing.',
+      inputSchema: {
+        json: z.string(),
+        rebaseWorkspaceRoot: z.string().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ json, rebaseWorkspaceRoot }) => {
+      try {
+        const subject = await store.importSubjectJson(json, rebaseWorkspaceRoot);
+        return jsonResult({ subject });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'export_subject_markdown',
+    {
+      description: 'Export a subject tree as indented Markdown with citations and badges.',
+      inputSchema: {
+        subjectId: z.string(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId }) => {
+      try {
+        const markdown = await store.exportSubjectMarkdown(subjectId);
+        return jsonResult({ markdown });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'set_active_selection',
+    {
+      description: 'Persist active subjectId and nodeId in index.json.',
+      inputSchema: {
+        activeSubjectId: z.string().nullable(),
+        activeNodeId: z.string().nullable(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ activeSubjectId, activeNodeId }) => {
+      try {
+        const index = await store.setActiveSelection(activeSubjectId, activeNodeId);
+        return jsonResult({ index });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // --- Model-only tools (["model"]) ---
+
+  mcpServer.registerTool(
+    'get_branch_context',
+    {
+      description: 'Get isolated Root -> Parent ancestor context, workspaceRoot, and activeAttemptId for a node.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+      },
+      _meta: MODEL_ONLY_META,
+    },
+    async ({ subjectId, nodeId }) => {
+      try {
+        const context = await store.getBranchContext(subjectId, nodeId);
+        return jsonResult(context);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'save_node_answer',
+    {
+      description: 'Save a verified codebase-grounded or conceptual answer for a researching node.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+        attemptId: z.string(),
+        title: z.string(),
+        summary: z.string(),
+        bodyMarkdown: z.string(),
+        grounding: z.enum(['codebase', 'conceptual']),
+        citations: z.array(CitationInputSchema),
+        verificationNotes: z.string(),
+      },
+      _meta: MODEL_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const node = await store.saveNodeAnswer(args);
+        return jsonResult(
+          { nodeId: node.id, title: node.title, citationCount: node.citations.length },
+          `Saved "${node.title}" (${node.citations.length} citation(s)).`,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'create_and_save_child_node',
+    {
+      description: 'Atomically create and save a verified child node from a Link Chat Mic follow-up.',
+      inputSchema: {
+        subjectId: z.string(),
+        parentNodeId: z.string(),
+        question: z.string(),
+        title: z.string(),
+        summary: z.string(),
+        bodyMarkdown: z.string(),
+        grounding: z.enum(['codebase', 'conceptual']),
+        citations: z.array(CitationInputSchema),
+        verificationNotes: z.string(),
+      },
+      _meta: MODEL_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const node = await store.createAndSaveChildNode(args);
+        return jsonResult(
+          { nodeId: node.id, title: node.title, citationCount: node.citations.length },
+          `Created child "${node.title}" (${node.citations.length} citation(s)).`,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'save_verification_result',
+    {
+      description: 'Persist adversarial Re-verify findings and optional updated body/citations.',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+        attemptId: z.string(),
+        verificationStatus: z.enum(['verified', 'discrepancy_found', 'conceptual']),
+        notes: z.string(),
+        discrepancySummary: z.string().optional(),
+        bodyMarkdown: z.string().optional(),
+        citations: z.array(CitationInputSchema).optional(),
+      },
+      _meta: MODEL_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const node = await store.saveVerificationResult(args);
+        return jsonResult(
+          { nodeId: node.id, verificationStatus: node.verification.status },
+          `Verified "${node.title}": ${node.verification.status}.`,
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  return { mcpServer, store };
+}
