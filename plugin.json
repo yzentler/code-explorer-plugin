@@ -1,0 +1,12 @@
+{
+  "name": "code-explorer",
+  "displayName": "Code Explorer",
+  "description": "Tree-structured, codebase-verified branching discussions with concept drill-downs, pruning, and staleness tracking.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Code Explorer and start a new root concept about this codebase architecture",
+    "Explore how authentication and session handling work in this repository",
+    "Re-verify existing Code Explorer concepts against recent file changes"
+  ]
+}
