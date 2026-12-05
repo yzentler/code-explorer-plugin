@@ -435,3 +435,27 @@ All server and UI modules will be developed test-first using **Vitest**:
    - Verify `vite-plugin-singlefile` produces `ui/dist/index.html` under 10 MiB.
    - Run a stdio MCP server smoke test verifying `initialize`, `resources/read` (`ui://code-explorer/app.html` -> `text/html;profile=mcp-app`), and `tools/list`.
    - Symlink into `~/.gemini/config/plugins/code-explorer` and verify Antigravity plugin discovery.
+
+---
+
+## 10. QA Plan
+
+### Fresh-Checkout Setup Commands
+```bash
+npm --prefix server ci
+npm --prefix ui ci
+npm --prefix ui run build
+npm --prefix server run build
+```
+
+### Numbered Verification Checks
+
+| Check ID | Command / Action | Pass Criteria | Covered Requirements |
+| --- | --- | --- | --- |
+| **QA-1** | `npm --prefix server test` | All server unit and integration tests pass with 0 failures or skipped assertions. | Atomic persistence under `--data-dir`, subject/node CRUD, linear ancestor-only `getBranchContext`, subtree prune + undo restore, duplicate concept deduplication, JSON/Markdown import/export, strict `["app"]` vs `["model"]` tool visibility, and `open_code_explorer` `{}` default launch. |
+| **QA-2** | `npm --prefix server test -- staleness` | All `staleness.test.ts` assertions pass, including negative path/range tests. | Path containment (rejecting traversal outside `workspaceRoot`), nonexistent file rejection, invalid line range rejection (`startLine < 1`, `startLine > endLine`, `endLine > totalLines`), SHA-256 hashing, and live `verified` vs `stale` (`modified`/`deleted`) detection. |
+| **QA-3** | `npm --prefix ui test` | All UI component tests pass with 0 failures or skipped assertions. | Collapsible Concept Map tree, Back/Forward/`^ Parent`/`Root`/breadcrumbs, purple unexplored vs green explored `[[Concept]]` pills, text-selection `"Branch on selection"`, prune + 10s Undo toast, `Link Chat Mic` (`updateModelContext` attach & clear), and `global` vs `aux_pane` capability gating. |
+| **QA-4** | `npm --prefix server run build && npm --prefix ui run build` | TypeScript compiles cleanly with 0 errors and `ui/dist/index.html` is a single self-contained HTML bundle under 10 MiB with no external `<script src>` or `<link href>` violating Antigravity's default CSP (`default-src 'none'`). | Single-file MCP App bundle compliance, TypeScript build integrity. |
+| **QA-5** | Stdio MCP server smoke test (`node server/dist/index.js --data-dir=<tmp>`) | Server responds cleanly to `initialize`, `tools/list` (verifying `["app"]`/`["model"]` visibility and `aux_pane`/`global` entrypoint metadata on `open_code_explorer`), and `resources/read` for `ui://code-explorer/app.html` returning MIME `text/html;profile=mcp-app`. | MCP server protocol compliance, UI resource delivery, entrypoint registration. |
+| **QA-6** | Inspect `server/package.json` and `ui/package.json` | Zero external LLM SDKs, paid STT APIs, or cloud backend dependencies; all runtime state persists under `--data-dir`. | Zero extra cost beyond Antigravity subscription; 100% local persistence. |
+| **QA-7** | Validate `plugin.json`, `mcp_config.json`, and `skills/code-explorer/SKILL.md` | Valid JSON parsing; `plugin.json` contains only documented top-level fields; `mcp_config.json` uses `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`; `SKILL.md` contains valid YAML frontmatter and research/verification instructions. | Local Antigravity plugin packaging & automatic discovery. |
