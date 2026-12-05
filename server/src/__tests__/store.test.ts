@@ -656,3 +656,76 @@ describe('store — Slice 2.2: mutex concurrency & stale lockfile recovery', () 
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 });
+
+describe('store — user-supplied workspace roots & recentWorkspaceRoots when hostRoots is empty', () => {
+  it('allows creating codebase subjects with validated user workspaceRoot, records recentWorkspaceRoots, and rejects missing or /etc roots', async () => {
+    const { base, dataDir, repoDir } = makeTempSetup();
+    const secondRepo = fs.realpathSync(fs.mkdtempSync(path.join(base, 'second-repo-')));
+    const store = new ExplorerStore({ dataDir, getHostRoots: async () => [] });
+
+    await expect(
+      store.createSubject({ initialQuestion: 'Missing root', grounding: 'codebase' }),
+    ).rejects.toThrow(/required|workspace/i);
+
+    await expect(
+      store.createSubject({ initialQuestion: 'Blank root', workspaceRoot: '   ', grounding: 'codebase' }),
+    ).rejects.toThrow(/required|workspace/i);
+
+    await expect(
+      store.createSubject({ initialQuestion: 'Bad root', workspaceRoot: '/etc', grounding: 'codebase' }),
+    ).rejects.toThrow(/system directory|etc/i);
+
+    const s1 = await store.createSubject({
+      initialQuestion: 'How does auth work?',
+      workspaceRoot: repoDir,
+      grounding: 'codebase',
+    });
+    expect(s1.subject.workspaceRoot).toBe(repoDir);
+    expect((await store.listSubjects()).recentWorkspaceRoots).toEqual([repoDir]);
+
+    const s2 = await store.createSubject({
+      initialQuestion: 'Second repo?',
+      workspaceRoot: secondRepo,
+      grounding: 'codebase',
+    });
+    expect(s2.subject.workspaceRoot).toBe(secondRepo);
+    expect((await store.listSubjects()).recentWorkspaceRoots).toEqual([secondRepo, repoDir]);
+  });
+
+  it('handles codebase-grounded importSubjectJson when hostRoots is empty via rebaseWorkspaceRoot or recentWorkspaceRoots', async () => {
+    const { base, dataDir, repoDir } = makeTempSetup();
+    const sourceDataDir = path.join(base, 'src-data');
+    const sourceRepo = fs.realpathSync(fs.mkdtempSync(path.join(base, 'src-repo-')));
+    const targetRepo = fs.realpathSync(fs.mkdtempSync(path.join(base, 'target-repo-')));
+
+    // Build an exportable codebase-grounded subject from a separate store
+    const srcStore = new ExplorerStore({ dataDir: sourceDataDir, getHostRoots: async () => [sourceRepo] });
+    const srcSubj = await srcStore.createSubject({
+      initialQuestion: 'Exported codebase tree',
+      workspaceRoot: sourceRepo,
+      grounding: 'codebase',
+    });
+    const exportedJson = await srcStore.exportSubjectJson(srcSubj.subject.id);
+
+    const emptyHostStore = new ExplorerStore({ dataDir, getHostRoots: async () => [] });
+
+    // Unknown workspaceRoot without rebaseWorkspaceRoot must be rejected
+    await expect(emptyHostStore.importSubjectJson(exportedJson)).rejects.toThrow(/Rebase Workspace Root/i);
+
+    // Explicit valid rebaseWorkspaceRoot succeeds and records targetRepo in recentWorkspaceRoots
+    const rebased = await emptyHostStore.importSubjectJson(exportedJson, targetRepo);
+    expect(rebased.workspaceRoot).toBe(targetRepo);
+    expect((await emptyHostStore.listSubjects()).recentWorkspaceRoots).toContain(targetRepo);
+
+    // Known root already in recentWorkspaceRoots succeeds without explicit rebaseWorkspaceRoot
+    await emptyHostStore.createSubject({
+      initialQuestion: 'Register repoDir',
+      workspaceRoot: repoDir,
+      grounding: 'codebase',
+    });
+    const knownExport = JSON.parse(exportedJson);
+    knownExport.workspaceRoot = repoDir;
+    const importedKnown = await emptyHostStore.importSubjectJson(JSON.stringify(knownExport));
+    expect(importedKnown.workspaceRoot).toBe(repoDir);
+  });
+});

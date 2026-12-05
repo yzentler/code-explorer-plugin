@@ -93,6 +93,7 @@ export interface WorkspaceIndex {
   activeSubjectId: string | null;
   activeNodeId: string | null;
   subjects: SubjectSummary[];
+  recentWorkspaceRoots?: string[];
 }
 
 export interface QueuedNodeRef {

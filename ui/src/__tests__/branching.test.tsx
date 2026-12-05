@@ -6,7 +6,7 @@ import type { Subject } from '../types.js';
 import { createMockHost, makeNode } from './mockHost.js';
 
 describe('branching — Slice 4.3: New Subject, pills, selection popover, bottom Ask, max-2 cap & error', () => {
-  it('defaults + New Subject to Conceptual mode with notice when hostRoots is [] (no directory prompt)', async () => {
+  it('supports entering a local folder in Codebase-Grounded mode, inline error on bad path, and switching to Conceptual Only when hostRoots is []', async () => {
     const user = userEvent.setup();
     const host = createMockHost({ subjects: [], hostRoots: [] });
 
@@ -16,17 +16,61 @@ describe('branching — Slice 4.3: New Subject, pills, selection popover, bottom
     });
 
     await user.click(screen.getByRole('button', { name: /\+ New Subject/i }));
-    expect(screen.getByText(/Conceptual mode/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/directory/i)).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText(/root question/i), 'What is CRDT?');
+    // Defaults to Codebase-Grounded with an editable Workspace Root input
+    const modeSelect = screen.getByLabelText(/Exploration Mode/i) as HTMLSelectElement;
+    expect(modeSelect.value).toBe('codebase');
+    const rootInput = screen.getByLabelText(/^Workspace Root$/i);
+
+    // Invalid path shows inline alert and keeps dialog open
+    await user.type(rootInput, '/nonexistent');
+    await user.type(screen.getByLabelText(/root question/i), 'How does boot work?');
     await user.click(screen.getByRole('button', { name: /Start Exploration/i }));
 
     await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/does not exist/i);
+    });
+    expect(host.sendMessage).not.toHaveBeenCalled();
+
+    // Valid folder succeeds, updates subject, and dispatches worker
+    await user.clear(rootInput);
+    await user.type(rootInput, '/Users/dev/my-repo');
+    await user.click(screen.getByRole('button', { name: /Start Exploration/i }));
+
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'create_subject',
+          arguments: expect.objectContaining({
+            grounding: 'codebase',
+            workspaceRoot: '/Users/dev/my-repo',
+            initialQuestion: 'How does boot work?',
+          }),
+        }),
+      );
       expect(host.sendMessage).toHaveBeenCalledTimes(1);
     });
     expect(host.sendMessage.mock.calls[0][0]._meta).toEqual({
       'com.google.antigravity/message': { target: 'new' },
+    });
+
+    // Switching Exploration Mode to Conceptual Only hides folder input and creates conceptual subject
+    await user.click(screen.getByRole('button', { name: /\+ New Subject/i }));
+    await user.selectOptions(screen.getByLabelText(/Exploration Mode/i), 'conceptual');
+    expect(screen.queryByLabelText(/^Workspace Root$/i)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText(/root question/i), 'What is CRDT?');
+    await user.click(screen.getByRole('button', { name: /Start Exploration/i }));
+
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'create_subject',
+          arguments: expect.objectContaining({
+            grounding: 'conceptual',
+            initialQuestion: 'What is CRDT?',
+          }),
+        }),
+      );
     });
   });
 

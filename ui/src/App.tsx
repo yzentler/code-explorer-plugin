@@ -59,6 +59,7 @@ export function App({ bridge }: AppProps) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [subjects, setSubjects] = useState<SubjectSummary[]>([]);
   const [hostRoots, setHostRoots] = useState<string[]>([]);
+  const [recentWorkspaceRoots, setRecentWorkspaceRoots] = useState<string[]>([]);
   const [activeSubject, setActiveSubject] = useState<Subject | null>(null);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
@@ -168,6 +169,7 @@ export function App({ bridge }: AppProps) {
     if (!mountedRef.current) return;
     setSubjects(res.index.subjects);
     setHostRoots(res.hostRoots);
+    setRecentWorkspaceRoots(res.index.recentWorkspaceRoots ?? []);
     if (res.activeSubject) {
       const targetId =
         res.index.activeNodeId && res.activeSubject.nodes[res.index.activeNodeId]
@@ -270,6 +272,7 @@ export function App({ bridge }: AppProps) {
       const list = await explorerApi.listSubjects(bridge);
       if (!mountedRef.current) return;
       setSubjects(list.index.subjects);
+      setRecentWorkspaceRoots(list.index.recentWorkspaceRoots ?? []);
       await dispatchQueuedWork(
         list.dispatchState.queuedNodes,
         list.dispatchState.globalActiveSlotCount,
@@ -312,6 +315,7 @@ export function App({ bridge }: AppProps) {
       const list = await explorerApi.listSubjects(bridge);
       if (!mountedRef.current) return;
       setSubjects(list.index.subjects);
+      setRecentWorkspaceRoots(list.index.recentWorkspaceRoots ?? []);
       await dispatchQueuedWork(
         list.dispatchState.queuedNodes,
         list.dispatchState.globalActiveSlotCount,
@@ -600,6 +604,7 @@ export function App({ bridge }: AppProps) {
       const list = await explorerApi.listSubjects(bridge);
       if (!mountedRef.current) return;
       setSubjects(list.index.subjects);
+      setRecentWorkspaceRoots(list.index.recentWorkspaceRoots ?? []);
       setActiveSubject(subject);
       setActiveNodeId(subject.rootNodeId);
       setHistory([subject.rootNodeId]);
@@ -687,13 +692,15 @@ export function App({ bridge }: AppProps) {
       <NewSubjectDialog
         open={newSubjectOpen}
         hostRoots={hostRoots}
+        recentWorkspaceRoots={recentWorkspaceRoots}
         onClose={() => setNewSubjectOpen(false)}
-        onCreate={(args) => void handleCreateSubject(args)}
+        onCreate={handleCreateSubject}
       />
 
       <ImportModal
         open={importOpen}
         hostRoots={hostRoots}
+        recentWorkspaceRoots={recentWorkspaceRoots}
         onClose={() => setImportOpen(false)}
         onImport={handleImportJson}
       />

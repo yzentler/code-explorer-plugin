@@ -3,21 +3,34 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 export interface ImportModalProps {
   open: boolean;
   hostRoots: string[];
+  recentWorkspaceRoots?: string[];
   onClose: () => void;
   onImport: (json: string, rebaseWorkspaceRoot?: string) => Promise<void>;
 }
 
-export function ImportModal({ open, hostRoots, onClose, onImport }: ImportModalProps) {
+export function ImportModal({
+  open,
+  hostRoots,
+  recentWorkspaceRoots = [],
+  onClose,
+  onImport,
+}: ImportModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [jsonText, setJsonText] = useState('');
-  const [rebaseRoot, setRebaseRoot] = useState<string>(hostRoots[0] ?? '');
+  const [rebaseRoot, setRebaseRoot] = useState<string>(
+    hostRoots[0] ?? recentWorkspaceRoots[0] ?? '',
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (hostRoots.length > 0 && !hostRoots.includes(rebaseRoot)) {
-      setRebaseRoot(hostRoots[0]);
+    if (hostRoots.length > 0) {
+      if (!hostRoots.includes(rebaseRoot)) {
+        setRebaseRoot(hostRoots[0]);
+      }
+    } else if (!rebaseRoot && recentWorkspaceRoots.length > 0) {
+      setRebaseRoot(recentWorkspaceRoots[0]);
     }
-  }, [hostRoots, rebaseRoot]);
+  }, [hostRoots, recentWorkspaceRoots, rebaseRoot]);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -88,9 +101,9 @@ export function ImportModal({ open, hostRoots, onClose, onImport }: ImportModalP
           />
         </div>
 
-        {hostRoots.length > 0 && (
-          <div className="ce-field">
-            <label htmlFor="ce-import-rebase">Rebase Workspace Root</label>
+        <div className="ce-field">
+          <label htmlFor="ce-import-rebase">Rebase Workspace Root</label>
+          {hostRoots.length > 0 ? (
             <select
               id="ce-import-rebase"
               value={rebaseRoot}
@@ -103,8 +116,26 @@ export function ImportModal({ open, hostRoots, onClose, onImport }: ImportModalP
                 </option>
               ))}
             </select>
-          </div>
-        )}
+          ) : (
+            <>
+              <input
+                id="ce-import-rebase"
+                type="text"
+                list="ce-import-recent-roots"
+                value={rebaseRoot}
+                placeholder="/path/to/repo (required for codebase subjects)"
+                onChange={(e) => setRebaseRoot(e.target.value)}
+              />
+              {recentWorkspaceRoots.length > 0 && (
+                <datalist id="ce-import-recent-roots">
+                  {recentWorkspaceRoots.map((r) => (
+                    <option key={r} value={r} />
+                  ))}
+                </datalist>
+              )}
+            </>
+          )}
+        </div>
 
         {error && (
           <p className="ce-dialog-error" role="alert">

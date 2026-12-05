@@ -8,6 +8,7 @@ import {
   evaluateNodeStaleness,
   resolveHostRoot,
   validateAndHashCitations,
+  validateUserWorkspaceRoot,
 } from '../staleness.js';
 import type { TreeNode } from '../types.js';
 
@@ -314,5 +315,52 @@ describe('staleness — Slice 1.6: stat cache', () => {
     const res = evaluateNodeStaleness(node, root, cache);
     expect(cache.readCount).toBe(2);
     expect(res.status).toBe('stale');
+  });
+});
+
+describe('staleness — validateUserWorkspaceRoot', () => {
+  it('canonicalizes valid directories and expands leading ~/', () => {
+    const base = makeTempDir('ce-user-root-');
+    const symlinkBase = path.join(base, 'repo-link');
+    const actualRepo = path.join(base, 'repo');
+    fs.mkdirSync(actualRepo, { recursive: true });
+    fs.symlinkSync(actualRepo, symlinkBase);
+
+    expect(validateUserWorkspaceRoot(`  ${symlinkBase}  `)).toBe(fs.realpathSync(actualRepo));
+
+    const homeTemp = fs.mkdtempSync(path.join(os.homedir(), 'ce-home-test-'));
+    try {
+      const tildePath = `~/${path.basename(homeTemp)}`;
+      expect(validateUserWorkspaceRoot(tildePath)).toBe(fs.realpathSync(homeTemp));
+    } finally {
+      fs.rmSync(homeTemp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects empty paths, missing dirs, regular files, /, $HOME, system dirs, and hidden home dirs', () => {
+    const base = makeTempDir('ce-user-root-bad-');
+    const regularFile = path.join(base, 'file.txt');
+    fs.writeFileSync(regularFile, 'hi\n', 'utf8');
+
+    expect(() => validateUserWorkspaceRoot('')).toThrow(/required/i);
+    expect(() => validateUserWorkspaceRoot('   ')).toThrow(/required/i);
+    expect(() => validateUserWorkspaceRoot(path.join(base, 'does-not-exist'))).toThrow(/does not exist/i);
+    expect(() => validateUserWorkspaceRoot(regularFile)).toThrow(/not a directory/i);
+    expect(() => validateUserWorkspaceRoot('/')).toThrow();
+    expect(() => validateUserWorkspaceRoot(os.homedir())).toThrow();
+    expect(() => validateUserWorkspaceRoot('~')).toThrow();
+    expect(() => validateUserWorkspaceRoot('/etc')).toThrow();
+    expect(() => validateUserWorkspaceRoot('/tmp')).toThrow();
+
+    if (fs.existsSync('/etc/ssh')) {
+      expect(() => validateUserWorkspaceRoot('/etc/ssh')).toThrow();
+    }
+
+    const hiddenHomeDir = fs.mkdtempSync(path.join(os.homedir(), '.ce-dot-test-'));
+    try {
+      expect(() => validateUserWorkspaceRoot(hiddenHomeDir)).toThrow(/hidden/i);
+    } finally {
+      fs.rmSync(hiddenHomeDir, { recursive: true, force: true });
+    }
   });
 });

@@ -8,6 +8,7 @@ import {
   resolveHostRoot,
   type StatCache,
   validateAndHashCitations,
+  validateUserWorkspaceRoot,
 } from './staleness.js';
 import type {
   BranchContext,
@@ -59,6 +60,12 @@ function normalizeLabel(label: string): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function addRecentWorkspaceRoot(existing: string[] | undefined, root: string): string[] {
+  const prev = existing ?? [];
+  if (!root) return prev;
+  return [root, ...prev.filter((r) => r !== root)].slice(0, 10);
 }
 
 function writeFileAtomicSync(targetPath: string, data: string): void {
@@ -166,9 +173,14 @@ export class ExplorerStore {
         activeSubjectId: null,
         activeNodeId: null,
         subjects: [],
+        recentWorkspaceRoots: [],
       };
     }
-    return JSON.parse(fs.readFileSync(this.indexPath, 'utf8')) as WorkspaceIndex;
+    const parsed = JSON.parse(fs.readFileSync(this.indexPath, 'utf8')) as WorkspaceIndex;
+    return {
+      ...parsed,
+      recentWorkspaceRoots: parsed.recentWorkspaceRoots ?? [],
+    };
   }
 
   private writeIndexSync(index: WorkspaceIndex, expectedRevision: number): WorkspaceIndex {
@@ -266,8 +278,12 @@ export class ExplorerStore {
     let authoritativeRoot = '';
     if (grounding !== 'conceptual') {
       const hostRoots = await this.getHostRoots();
-      const target = input.workspaceRoot || hostRoots[0] || '';
-      authoritativeRoot = resolveHostRoot(target, hostRoots);
+      if (hostRoots.length > 0) {
+        const target = input.workspaceRoot || hostRoots[0] || '';
+        authoritativeRoot = resolveHostRoot(target, hostRoots);
+      } else {
+        authoritativeRoot = validateUserWorkspaceRoot(input.workspaceRoot ?? '');
+      }
     }
 
     const now = new Date().toISOString();
@@ -323,6 +339,7 @@ export class ExplorerStore {
         ...index,
         activeSubjectId: subjectId,
         activeNodeId: rootNodeId,
+        recentWorkspaceRoots: addRecentWorkspaceRoot(index.recentWorkspaceRoots, written.workspaceRoot),
         subjects: [
           {
             id: subjectId,
@@ -1209,12 +1226,36 @@ export class ExplorerStore {
     if (hasCodebaseGrounding) {
       const hostRoots = await this.getHostRoots();
       const targetRoot = rebaseWorkspaceRoot ?? candidate.workspaceRoot ?? '';
-      try {
-        finalRoot = resolveHostRoot(targetRoot, hostRoots);
-      } catch {
-        throw new Error(
-          `Cannot import codebase-grounded subject: workspaceRoot "${targetRoot}" is outside current host roots [${hostRoots.join(', ')}]. Supply rebaseWorkspaceRoot inside an available host root.`,
-        );
+      if (hostRoots.length > 0) {
+        try {
+          finalRoot = resolveHostRoot(targetRoot, hostRoots);
+        } catch {
+          throw new Error(
+            `Cannot import codebase-grounded subject: workspaceRoot "${targetRoot}" is outside current host roots [${hostRoots.join(', ')}]. Supply rebaseWorkspaceRoot inside an available host root.`,
+          );
+        }
+      } else if (rebaseWorkspaceRoot?.trim()) {
+        finalRoot = validateUserWorkspaceRoot(rebaseWorkspaceRoot);
+      } else {
+        const currentIndex = await this.listSubjects();
+        const knownRoots = currentIndex.recentWorkspaceRoots ?? [];
+        let matchedKnown = '';
+        if (candidate.workspaceRoot) {
+          try {
+            const validated = validateUserWorkspaceRoot(candidate.workspaceRoot);
+            if (knownRoots.includes(validated)) {
+              matchedKnown = validated;
+            }
+          } catch {
+            // Invalid or unknown candidate root
+          }
+        }
+        if (!matchedKnown) {
+          throw new Error(
+            'Cannot import codebase-grounded subject: supply a valid Rebase Workspace Root path.',
+          );
+        }
+        finalRoot = matchedKnown;
       }
     }
 
@@ -1269,6 +1310,7 @@ export class ExplorerStore {
         ...idx,
         activeSubjectId: written.id,
         activeNodeId: written.rootNodeId,
+        recentWorkspaceRoots: addRecentWorkspaceRoot(idx.recentWorkspaceRoots, written.workspaceRoot),
         subjects: [
           {
             id: written.id,

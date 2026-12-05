@@ -1,5 +1,6 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
   ChangedFileInfo,
@@ -55,6 +56,83 @@ export function resolveHostRoot(requestedRoot: string, hostRoots: string[]): str
   throw new Error(
     `workspaceRoot "${requestedRoot}" is outside allowed host roots: [${realHostRoots.join(', ')}]`,
   );
+}
+
+const DISALLOWED_EXACT_ROOTS = new Set(['/var', '/private/var', '/private', '/tmp', '/private/tmp']);
+const DISALLOWED_SYSTEM_PREFIXES = [
+  '/etc',
+  '/private/etc',
+  '/System',
+  '/Library',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/dev',
+  '/proc',
+  '/sys',
+];
+
+/**
+ * Validates and canonicalizes a user-supplied local workspace folder when the
+ * MCP host exposes no roots, blocking system paths, `/`, `$HOME`, and hidden
+ * dot-directories inside `$HOME`.
+ */
+export function validateUserWorkspaceRoot(requestedRoot: string): string {
+  const trimmed = requestedRoot.trim();
+  if (!trimmed) {
+    throw new Error('Workspace folder path is required.');
+  }
+
+  let expanded = trimmed;
+  if (trimmed === '~') {
+    expanded = os.homedir();
+  } else if (trimmed.startsWith('~/')) {
+    expanded = path.join(os.homedir(), trimmed.slice(2));
+  }
+
+  let realRequested: string;
+  try {
+    realRequested = fs.realpathSync(expanded);
+  } catch {
+    throw new Error(`Workspace folder does not exist: ${requestedRoot}`);
+  }
+
+  if (!fs.statSync(realRequested).isDirectory()) {
+    throw new Error(`Workspace folder is not a directory: ${requestedRoot}`);
+  }
+
+  const realHome = fs.realpathSync(os.homedir());
+  if (realRequested === '/' || realRequested === realHome) {
+    throw new Error(`Workspace folder cannot be root or home directory: ${requestedRoot}`);
+  }
+
+  if (DISALLOWED_EXACT_ROOTS.has(realRequested)) {
+    throw new Error(`Workspace folder cannot be a generic system temp/var root: ${requestedRoot}`);
+  }
+
+  for (const prefix of DISALLOWED_SYSTEM_PREFIXES) {
+    if (isPathContained(realRequested, prefix)) {
+      throw new Error(`Workspace folder cannot be inside system directory "${prefix}": ${requestedRoot}`);
+    }
+    try {
+      const realPrefix = fs.realpathSync(prefix);
+      if (isPathContained(realRequested, realPrefix)) {
+        throw new Error(`Workspace folder cannot be inside system directory "${prefix}": ${requestedRoot}`);
+      }
+    } catch {
+      // Prefix does not exist on this OS
+    }
+  }
+
+  if (isPathContained(realRequested, realHome)) {
+    const rel = path.relative(realHome, realRequested);
+    const firstSegment = rel.split(path.sep)[0];
+    if (firstSegment && firstSegment.startsWith('.')) {
+      throw new Error(`Workspace folder cannot be inside hidden home directory: ${requestedRoot}`);
+    }
+  }
+
+  return realRequested;
 }
 
 function sha256Hex(content: string): string {

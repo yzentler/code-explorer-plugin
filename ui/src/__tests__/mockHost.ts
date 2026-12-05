@@ -54,6 +54,7 @@ export function createMockHost(opts?: {
     revision: 1,
     activeSubjectId: opts?.activeSubjectId ?? opts?.subjects?.[0]?.id ?? null,
     activeNodeId: opts?.activeNodeId ?? opts?.subjects?.[0]?.rootNodeId ?? null,
+    recentWorkspaceRoots: [],
     subjects: (opts?.subjects ?? []).map((s) => ({
       id: s.id,
       title: s.title,
@@ -177,12 +178,24 @@ export function createMockHost(opts?: {
         return { content: [{ type: 'text', text: JSON.stringify(sc) }], structuredContent: sc };
       }
       if (name === 'create_subject') {
+        const q = String(args.initialQuestion);
+        const grounding = (args.grounding as TreeNode['grounding']) ?? 'codebase';
+        const rawRoot = args.workspaceRoot ? String(args.workspaceRoot).trim() : '';
+        if (grounding === 'codebase' && hostRoots.length === 0) {
+          if (!rawRoot) {
+            return { isError: true, content: [{ type: 'text', text: 'Workspace folder path is required.' }] };
+          }
+          if (rawRoot === '/nonexistent') {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: `Workspace folder does not exist: ${rawRoot}` }],
+            };
+          }
+        }
         const subjectId = nextId('subj');
         const rootNodeId = nextId('node');
         const attemptId = nextId('att');
-        const q = String(args.initialQuestion);
-        const grounding = (args.grounding as TreeNode['grounding']) ?? 'codebase';
-        const workspaceRoot = grounding === 'conceptual' ? '' : String(args.workspaceRoot ?? hostRoots[0] ?? '');
+        const workspaceRoot = grounding === 'conceptual' ? '' : String(rawRoot || hostRoots[0] || '');
         const rootNode = makeNode({
           id: rootNodeId,
           subjectId,
@@ -213,6 +226,12 @@ export function createMockHost(opts?: {
         subjectMap.set(subjectId, subj);
         index.activeSubjectId = subjectId;
         index.activeNodeId = rootNodeId;
+        if (workspaceRoot) {
+          index.recentWorkspaceRoots = [
+            workspaceRoot,
+            ...(index.recentWorkspaceRoots ?? []).filter((r) => r !== workspaceRoot),
+          ].slice(0, 10);
+        }
         syncSummary(subj);
         const sc = { subject: JSON.parse(JSON.stringify(subj)), rootNodeId, attemptId };
         return { content: [{ type: 'text', text: JSON.stringify(sc) }], structuredContent: sc };
@@ -386,6 +405,12 @@ export function createMockHost(opts?: {
           workspaceRoot: String(args.rebaseWorkspaceRoot ?? parsed.workspaceRoot ?? ''),
         };
         subjectMap.set(newId, imported);
+        if (imported.workspaceRoot) {
+          index.recentWorkspaceRoots = [
+            imported.workspaceRoot,
+            ...(index.recentWorkspaceRoots ?? []).filter((r) => r !== imported.workspaceRoot),
+          ].slice(0, 10);
+        }
         syncSummary(imported);
         return {
           content: [{ type: 'text', text: '{}' }],
