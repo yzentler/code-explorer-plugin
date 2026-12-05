@@ -415,7 +415,12 @@ export class ExplorerStore {
       throw new Error('question is required.');
     }
 
-    return this.mutateSubject(input.subjectId, (subject) => {
+    return this.mutateSubject<{
+      nodeId: string;
+      attemptId: string;
+      reused: boolean;
+      node: TreeNode;
+    }>(input.subjectId, (subject) => {
       const parent = subject.nodes[input.parentId];
       if (!parent) {
         throw new Error(`Parent node "${input.parentId}" not found in subject "${input.subjectId}".`);
@@ -510,7 +515,12 @@ export class ExplorerStore {
     node?: TreeNode;
   }> {
     return this.runWithKeyMutex('__dispatch__', () =>
-      this.mutateSubject(subjectId, (subject) => {
+      this.mutateSubject<{
+        dispatched: boolean;
+        reason?: 'capacity_full';
+        globalActiveSlotCount: number;
+        node?: TreeNode;
+      }>(subjectId, (subject) => {
         const node = subject.nodes[nodeId];
         if (!node) {
           throw new Error(`Node "${nodeId}" not found in subject "${subjectId}".`);
@@ -574,7 +584,7 @@ export class ExplorerStore {
     citations: CitationInput[];
     verificationNotes: string;
   }): Promise<TreeNode> {
-    return this.mutateSubject(input.subjectId, (subject) => {
+    return this.mutateSubject<TreeNode>(input.subjectId, (subject) => {
       const node = subject.nodes[input.nodeId];
       if (!node) {
         throw new Error(`Node "${input.nodeId}" not found in subject "${input.subjectId}".`);
@@ -760,7 +770,7 @@ export class ExplorerStore {
     bodyMarkdown?: string;
     citations?: CitationInput[];
   }): Promise<TreeNode> {
-    return this.mutateSubject(input.subjectId, (subject) => {
+    return this.mutateSubject<TreeNode>(input.subjectId, (subject) => {
       const node = subject.nodes[input.nodeId];
       if (!node) {
         throw new Error(`Node "${input.nodeId}" not found in subject "${input.subjectId}".`);
@@ -950,7 +960,7 @@ export class ExplorerStore {
     citations: CitationInput[];
     verificationNotes: string;
   }): Promise<TreeNode> {
-    return this.mutateSubject(input.subjectId, (subject) => {
+    return this.mutateSubject<TreeNode>(input.subjectId, (subject) => {
       const parent = subject.nodes[input.parentNodeId];
       if (!parent) {
         throw new Error(
