@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { countWords } from '../concepts.js';
 import type { Citation, Subject, TreeNode, VerificationStatus } from '../types.js';
 import { MarkdownBody } from './MarkdownBody.js';
@@ -16,6 +16,7 @@ export interface ArticleCanvasProps {
   onRetry: () => void;
   onCancelWork: () => void;
   onOpenCitation: (citation: Citation) => void;
+  onComposingChange?: (composing: boolean) => void;
 }
 
 const BADGE_MAP: Record<VerificationStatus, { label: string; className: string }> = {
@@ -38,8 +39,10 @@ export function ArticleCanvas({
   onRetry,
   onCancelWork,
   onOpenCitation,
+  onComposingChange,
 }: ArticleCanvasProps) {
-  const [followUp, setFollowUp] = useState('');
+  const followUpInputRef = useRef<HTMLInputElement>(null);
+  const [hasFollowUp, setHasFollowUp] = useState(false);
   const [selectionPhrase, setSelectionPhrase] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
   const [wordPickerOpen, setWordPickerOpen] = useState(false);
@@ -69,10 +72,13 @@ export function ArticleCanvas({
 
   const handleFollowUpSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const q = followUp.trim();
+    const q = (followUpInputRef.current?.value ?? '').trim();
     if (!q || !canGenerate) return;
     onAskFollowUp(q);
-    setFollowUp('');
+    if (followUpInputRef.current) {
+      followUpInputRef.current.value = '';
+    }
+    setHasFollowUp(false);
   };
 
   return (
@@ -213,10 +219,7 @@ export function ArticleCanvas({
           </div>
         )}
 
-        <div className="ce-hint-bar">
-          Double-click any highlighted concept — or highlight any phrase — to drill down into a
-          sub-concept.
-        </div>
+        <div className="ce-hint-bar">{node.question || node.title}</div>
 
         {selectionPhrase && canGenerate && (
           <div className="ce-selection-popover">
@@ -293,18 +296,24 @@ export function ArticleCanvas({
           Ask a branch question
         </label>
         <input
+          ref={followUpInputRef}
           id="ce-followup-input"
           type="text"
-          value={followUp}
+          defaultValue=""
           disabled={!canGenerate}
           placeholder={
             canGenerate
               ? 'Ask a follow-up question branching from this node…'
               : 'Open in side pane to ask questions'
           }
-          onChange={(e) => setFollowUp(e.target.value)}
+          onInput={(e) => setHasFollowUp(Boolean(e.currentTarget.value.trim()))}
+          onCompositionStart={() => onComposingChange?.(true)}
+          onCompositionEnd={(e) => {
+            onComposingChange?.(false);
+            setHasFollowUp(Boolean(e.currentTarget.value.trim()));
+          }}
         />
-        <button type="submit" disabled={!canGenerate || !followUp.trim()}>
+        <button type="submit" disabled={!canGenerate || !hasFollowUp}>
           Ask Branch
         </button>
       </form>

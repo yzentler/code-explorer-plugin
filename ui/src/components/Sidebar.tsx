@@ -7,6 +7,7 @@ export interface SidebarProps {
   activeNodeId: string | null;
   canGenerate: boolean;
   nowMs: number;
+  width?: number;
   onOpenNewSubject: () => void;
   onSelectSubject: (subjectId: string) => void;
   onDeleteSubject: (subjectId: string) => void;
@@ -81,6 +82,7 @@ function TreeBranch({
         <button
           type="button"
           className="ce-tree-node-btn"
+          title={node.title}
           onClick={(e) => {
             e.stopPropagation();
             onSelectNode(node.id);
@@ -158,6 +160,7 @@ export function Sidebar({
   activeNodeId,
   canGenerate,
   nowMs,
+  width,
   onOpenNewSubject,
   onSelectSubject,
   onDeleteSubject,
@@ -181,7 +184,11 @@ export function Sidebar({
   const nodeCount = activeSubject ? Object.keys(activeSubject.nodes).length : 0;
 
   return (
-    <aside className="ce-sidebar" aria-label="Explorer Sidebar">
+    <aside
+      className="ce-sidebar"
+      aria-label="Explorer Sidebar"
+      style={width ? { width: `${width}px` } : undefined}
+    >
       <div className="ce-sidebar-header">
         <div className="ce-brand">
           <span className="ce-brand-title">Concept Tree</span>
