@@ -582,6 +582,93 @@ export function createExplorerServer(options: CreateExplorerServerOptions): {
     },
   );
 
+  mcpServer.registerTool(
+    'list_directory',
+    {
+      description: 'List directories and files at a local path for the workspace picker.',
+      inputSchema: {
+        path: z.string().optional(),
+        includeHidden: z.boolean().optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ path: inputPath, includeHidden }) => {
+      try {
+        const home = os.homedir();
+        const raw = inputPath?.trim() ?? '';
+        let target: string;
+        if (!raw || raw === '~') {
+          target = home;
+        } else if (raw.startsWith('~/')) {
+          target = path.join(home, raw.slice(2));
+        } else {
+          target = path.resolve(raw);
+        }
+
+        const stat = fs.statSync(target);
+        const dirPath = stat.isDirectory()
+          ? fs.realpathSync(target)
+          : fs.realpathSync(path.dirname(target));
+        const parent = path.dirname(dirPath);
+        const parentPath = parent !== dirPath ? parent : null;
+
+        const dirents = fs.readdirSync(dirPath, { withFileTypes: true });
+        const entries: Array<{ name: string; path: string; kind: 'directory' | 'file' }> = [];
+        for (const d of dirents) {
+          if (!includeHidden && d.name.startsWith('.')) continue;
+          const entryPath = path.join(dirPath, d.name);
+          let isDir = d.isDirectory();
+          let isFile = d.isFile();
+          if (d.isSymbolicLink()) {
+            try {
+              const s = fs.statSync(entryPath);
+              isDir = s.isDirectory();
+              isFile = s.isFile();
+            } catch {
+              continue;
+            }
+          }
+          if (!isDir && !isFile) continue;
+          entries.push({
+            name: d.name,
+            path: entryPath,
+            kind: isDir ? 'directory' : 'file',
+          });
+        }
+
+        entries.sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+          return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+        });
+
+        return jsonResult({ currentPath: dirPath, parentPath, entries });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'regenerate_node_with_length',
+    {
+      description: 'Queue a ready node for research with a target word count (±15% tolerance).',
+      inputSchema: {
+        subjectId: z.string(),
+        nodeId: z.string(),
+        targetWordCount: z.number().int().min(50).max(5000),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, nodeId, targetWordCount }) => {
+      try {
+        const node = await store.regenerateNodeWithLength(subjectId, nodeId, targetWordCount);
+        return jsonResult({ node });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
   // --- Model-only tools (["model"]) ---
 
   mcpServer.registerTool(

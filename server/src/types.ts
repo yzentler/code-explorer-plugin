@@ -60,6 +60,7 @@ export interface TreeNode {
   queuedKind?: QueuedKind;
   dispatchedAt?: string;
   activeAttemptId?: string;
+  targetWordCount?: number;
   previousReadyState?: ReadyNodeSnapshot;
   errorMessage?: string;
   citations: Citation[];
@@ -101,6 +102,7 @@ export interface QueuedNodeRef {
   nodeId: string;
   queuedKind: QueuedKind;
   attemptId: string;
+  targetWordCount?: number;
 }
 
 export interface SubjectStatusSnapshot {
@@ -129,6 +131,8 @@ export interface BranchContext {
   targetQuestion: string;
   targetStatus: NodeStatus;
   activeAttemptId?: string;
+  targetWordCount?: number;
+  targetWordRange?: { min: number; max: number };
   targetTitle?: string;
   targetBodyMarkdown?: string;
   targetCitations?: Citation[];

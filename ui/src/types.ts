@@ -43,6 +43,7 @@ export interface TreeNode {
   queuedKind?: QueuedKind;
   dispatchedAt?: string;
   activeAttemptId?: string;
+  targetWordCount?: number;
   errorMessage?: string;
   citations: Citation[];
   verification: VerificationInfo;
@@ -83,6 +84,7 @@ export interface QueuedNodeRef {
   nodeId: string;
   queuedKind: QueuedKind;
   attemptId: string;
+  targetWordCount?: number;
 }
 
 export interface SubjectStatusSnapshot {
@@ -109,6 +111,18 @@ export interface DispatchState {
   queuedNodes: QueuedNodeRef[];
 }
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file';
+}
+
+export interface DirectoryListing {
+  currentPath: string;
+  parentPath: string | null;
+  entries: DirectoryEntry[];
+}
+
 export interface HostBridge {
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<{
     isError?: boolean;
@@ -116,6 +130,7 @@ export interface HostBridge {
     structuredContent?: Record<string, unknown>;
   }>;
   sendMessage?(params: {
+    role: 'user';
     content: Array<{ type: 'text'; text: string }>;
     _meta?: Record<string, unknown>;
   }): Promise<unknown>;
