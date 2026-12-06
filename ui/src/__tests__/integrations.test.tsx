@@ -49,80 +49,61 @@ function makeIntegrationSubject(): Subject {
   };
 }
 
-describe('integrations — Slice 4.5: Link Chat Mic, citations, export/import & capability gating', () => {
-  it('attaches and clears updateModelContext on Link Chat Mic, polls every 2000ms, pauses after 5m idle, and refreshes on focus', async () => {
-    vi.useFakeTimers();
+describe('integrations — Slice 4.5: isolation, focus/visibility sync, citations, export/import & capability gating', () => {
+  it('never renders Link Chat Mic or calls updateModelContext even when host advertises updateModelContext', async () => {
     const subj = makeIntegrationSubject();
     const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
 
     render(<App bridge={host.bridge} />);
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Root Auth' })).toBeInTheDocument();
     });
 
-    // Toggle Link Chat Mic ON
-    fireEvent.click(screen.getByRole('button', { name: /Link Chat Mic/i }));
-    await act(async () => {
-      await Promise.resolve();
+    expect(screen.queryByRole('button', { name: /Link Chat Mic|Mic Linked/i })).not.toBeInTheDocument();
+    expect(host.updateModelContext).not.toHaveBeenCalled();
+  });
+
+  it('refreshes active subject on window focus and visibilitychange when external updates occur', async () => {
+    const subj = makeIntegrationSubject();
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Root Auth' })).toBeInTheDocument();
     });
 
-    expect(host.updateModelContext).toHaveBeenCalledTimes(1);
-    const ctxText = host.updateModelContext.mock.calls[0][0].content[0].text;
-    expect(ctxText).toContain('s1');
-    expect(ctxText).toContain('root');
-    expect(ctxText).toContain('create_and_save_child_node');
-
-    // Simulate child node created via mic in background; 2000ms poll picks it up
+    // External node saved while no nodes are pending in UI
     const s1 = host.subjectMap.get('s1')!;
-    const micNode = makeNode({
-      id: 'mic-child',
+    s1.nodes['ext-focus'] = makeNode({
+      id: 'ext-focus',
       subjectId: 's1',
       parentId: 'root',
-      title: 'Voice Follow-up',
-      bodyMarkdown: 'Voice answer.',
+      title: 'Saved Externally',
+      bodyMarkdown: 'External answer.',
     });
-    s1.nodes['mic-child'] = micNode;
-    s1.nodes['root'].childIds.push('mic-child');
+    s1.nodes['root'].childIds.push('ext-focus');
     s1.revision += 1;
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
-    expect(screen.getByRole('treeitem', { name: 'Voice Follow-up' })).toBeInTheDocument();
-
-    // Advance 5 minutes (300_000ms) -> auto-pauses polling
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(305_000);
-    });
-    const pollsAfterPause = host.callServerTool.mock.calls.filter(
-      (c) => c[0].name === 'get_subject_status',
-    ).length;
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6000);
-    });
-    const pollsLater = host.callServerTool.mock.calls.filter(
-      (c) => c[0].name === 'get_subject_status',
-    ).length;
-    expect(pollsLater).toBe(pollsAfterPause);
-
-    // Window focus triggers immediate refresh
     fireEvent.focus(window);
-    await act(async () => {
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Saved Externally' })).toBeInTheDocument();
     });
-    const pollsAfterFocus = host.callServerTool.mock.calls.filter(
-      (c) => c[0].name === 'get_subject_status',
-    ).length;
-    expect(pollsAfterFocus).toBeGreaterThan(pollsLater);
 
-    // Toggle Mic OFF clears model context
-    fireEvent.click(screen.getByRole('button', { name: /Mic Linked/i }));
-    await act(async () => {
-      await Promise.resolve();
+    // Another external update picked up on visibilitychange
+    s1.nodes['ext-vis'] = makeNode({
+      id: 'ext-vis',
+      subjectId: 's1',
+      parentId: 'root',
+      title: 'Visible Sync Node',
+      bodyMarkdown: 'Visible sync answer.',
     });
-    expect(host.updateModelContext).toHaveBeenLastCalledWith({ content: [] });
+    s1.nodes['root'].childIds.push('ext-vis');
+    s1.revision += 1;
+
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Visible Sync Node' })).toBeInTheDocument();
+    });
   });
 
   it('opens citations with percent-encoded file:// URI and falls back to toast on -32601 or isError', async () => {

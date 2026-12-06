@@ -5,7 +5,7 @@ description: Research, verify, and persist tree-structured codebase explanations
 
 # Code Explorer Research & Verification Protocol
 
-Use this skill whenever triggered by a **Code Explorer** background worker prompt or a **Link Chat Mic** branch context pill.
+Use this skill whenever triggered by a **Code Explorer** background worker prompt.
 
 ## Core Rules
 
@@ -33,9 +33,19 @@ Use this skill whenever triggered by a **Code Explorer** background worker promp
      - `notes`: concrete summary of what files and lines were inspected.
      - `discrepancySummary`, updated `bodyMarkdown`, and/or updated `citations` if inaccuracies were found. (If a cited file was deleted and you are flagging `discrepancy_found`, you may omit `citations` to keep the historical broken citation flagged.)
 
-6. **Link Chat Mic follow-ups:**
-   - When the user speaks a follow-up with a Code Explorer branch context pill attached (`parentNodeId`), research the codebase and call `create_and_save_child_node` atomically.
+6. **Auto-archive the background worker conversation (zero sidebar footprints):**
+   - Immediately after saving (`save_node_answer` or `save_verification_result`), archive this background worker conversation so it does not clutter the user's conversation list:
+     ```bash
+     if [ -n "$ANTIGRAVITY_LS_ADDRESS" ] && [ -n "$ANTIGRAVITY_CONVERSATION_ID" ] && [ -n "$ANTIGRAVITY_CSRF_TOKEN" ]; then
+       curl -sS -X POST \
+         "http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/UpdateConversation" \
+         -H "Content-Type: application/json" \
+         -H "Connect-Protocol-Version: 1" \
+         -H "x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN" \
+         -d '{"conversationId": "'"$ANTIGRAVITY_CONVERSATION_ID"'", "annotations": {"archived": true}}' >/dev/null || true
+     fi
+     ```
 
-7. **Keep the chat panel clean:**
-   - After saving to Code Explorer, respond in chat with **only** a concise 1-line confirmation, such as:
+7. **Keep the final reply concise:**
+   - After saving and archiving, respond with **only** a concise 1-line confirmation, such as:
      `✓ Saved "WebSockets" to Code Explorer (verified against 3 files).`

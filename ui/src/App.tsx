@@ -22,7 +22,6 @@ export interface AppProps {
 }
 
 const GLOBAL_MAX_ACTIVE = 2;
-const MIC_IDLE_LIMIT_MS = 300_000;
 const ToggleAuxPaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 function toPercentEncodedFileUri(absPath: string): string {
@@ -54,7 +53,6 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
 export function App({ bridge }: AppProps) {
   const capabilities = bridge.getHostCapabilities();
   const canGenerate = Boolean(capabilities?.message);
-  const canUpdateModelContext = Boolean(capabilities?.updateModelContext);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [subjects, setSubjects] = useState<SubjectSummary[]>([]);
@@ -64,7 +62,6 @@ export function App({ bridge }: AppProps) {
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
-  const [micLinked, setMicLinked] = useState(false);
   const [newSubjectOpen, setNewSubjectOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; undoToken?: string } | null>(null);
@@ -77,7 +74,6 @@ export function App({ bridge }: AppProps) {
   const lastConceptClickRef = useRef<{ key: string; at: number } | null>(null);
   const dispatchingRef = useRef(false);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const micStartedAtRef = useRef<number>(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -390,6 +386,23 @@ export function App({ bridge }: AppProps) {
     return () => clearInterval(id);
   }, [hasPendingInActiveSubject, pollSubjectStatus]);
 
+  useEffect(() => {
+    const onFocus = () => {
+      void pollSubjectStatus();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollSubjectStatus();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [pollSubjectStatus]);
+
   const handleReverify = useCallback(async () => {
     if (!activeSubject || !activeNodeId || !canGenerate) return;
     await explorerApi.markNodeVerifying(bridge, activeSubject.id, activeNodeId);
@@ -526,60 +539,6 @@ export function App({ bridge }: AppProps) {
     [bridge, syncFromOpen],
   );
 
-  // Sync Link Chat Mic model context whenever micLinked or active node changes
-  useEffect(() => {
-    if (!canUpdateModelContext || !bridge.updateModelContext) return;
-    if (!micLinked || !activeSubject || !activeNode) return;
-
-    const trailText = breadcrumbs.map((n) => n.title).join(' > ');
-    const contextText = [
-      `Code Explorer branch context attached via Link Chat Mic:`,
-      `- subjectId: ${activeSubject.id}`,
-      `- parentNodeId: ${activeNode.id}`,
-      `- activeNodeTitle: ${activeNode.title}`,
-      `- breadcrumbPath: ${trailText}`,
-      `Follow the code-explorer skill: verify every claim against the codebase, call create_and_save_child_node(subjectId="${activeSubject.id}", parentNodeId="${activeNode.id}", ...) with citations, and reply in chat with only a concise 1-line confirmation.`,
-    ].join('\n');
-
-    void bridge.updateModelContext({
-      content: [{ type: 'text', text: contextText }],
-    });
-  }, [activeNode, activeSubject, breadcrumbs, bridge, canUpdateModelContext, micLinked]);
-
-  // Poll every 2000ms while micLinked (auto-pauses after 5 minutes idle) + refresh on window focus
-  useEffect(() => {
-    if (!micLinked || !activeSubject) return;
-    micStartedAtRef.current = Date.now();
-
-    const intervalId = setInterval(() => {
-      if (Date.now() - micStartedAtRef.current >= MIC_IDLE_LIMIT_MS) {
-        return;
-      }
-      void pollSubjectStatus();
-    }, 2000);
-
-    const onFocus = () => {
-      micStartedAtRef.current = Date.now();
-      void pollSubjectStatus();
-    };
-    window.addEventListener('focus', onFocus);
-
-    return () => {
-      clearInterval(intervalId);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [activeSubject?.id, micLinked, pollSubjectStatus]);
-
-  const handleToggleMicLink = useCallback(() => {
-    setMicLinked((prev) => {
-      const next = !prev;
-      if (!next && bridge.updateModelContext) {
-        void bridge.updateModelContext({ content: [] });
-      }
-      return next;
-    });
-  }, [bridge]);
-
   const handleOpenCitation = useCallback(
     async (citation: Citation) => {
       const fallbackText = `${citation.filePath}:${citation.startLine}-${citation.endLine}`;
@@ -684,15 +643,12 @@ export function App({ bridge }: AppProps) {
           canGoForward={historyIndex >= 0 && historyIndex < history.length - 1}
           hasParent={Boolean(activeNode?.parentId)}
           isRoot={!activeNode || activeNode.id === activeSubject?.rootNodeId}
-          showMicToggle={canUpdateModelContext}
-          micLinked={micLinked}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onBack={handleBack}
           onForward={handleForward}
           onParent={() => activeNode?.parentId && void navigateToNode(activeNode.parentId, true)}
           onRoot={() => activeSubject && void navigateToNode(activeSubject.rootNodeId, true)}
           onSelectBreadcrumb={(id) => void navigateToNode(id, true)}
-          onToggleMicLink={handleToggleMicLink}
         />
 
         {activeSubject && activeNode ? (
