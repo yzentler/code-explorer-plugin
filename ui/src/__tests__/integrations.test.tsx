@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from '../App.js';
 import type { Subject } from '../types.js';
 import { createMockHost, makeNode } from './mockHost.js';
@@ -104,6 +104,86 @@ describe('integrations — Slice 4.5: isolation, focus/visibility sync, citation
     await waitFor(() => {
       expect(screen.getByRole('treeitem', { name: 'Visible Sync Node' })).toBeInTheDocument();
     });
+  });
+
+  it('supports resizing the sidebar via drag handle and exposes full node titles on hover', async () => {
+    const subj = makeIntegrationSubject();
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Root Auth' })).toBeInTheDocument();
+    });
+
+    const sidebar = screen.getByLabelText('Explorer Sidebar');
+    expect(sidebar).toHaveStyle({ width: '260px' });
+
+    const nodeBtn = within(sidebar).getByRole('button', { name: 'Root Auth' });
+    expect(nodeBtn).toHaveAttribute('title', 'Root Auth');
+
+    const resizer = screen.getByRole('separator', { name: /Resize sidebar/i });
+    fireEvent.mouseDown(resizer, { clientX: 260 });
+    fireEvent.mouseMove(window, { clientX: 380 });
+    fireEvent.mouseUp(window);
+
+    expect(sidebar).toHaveStyle({ width: '380px' });
+  });
+
+  it('displays the exact node question in the callout box below the title instead of static instructions', async () => {
+    const subj = makeIntegrationSubject();
+    subj.nodes.root.question = 'Does the phone UUID become the backend Firestore document ID?';
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(
+        screen.getByText('Does the phone UUID become the backend Firestore document ID?'),
+      ).toBeInTheDocument();
+    });
+
+    expect(
+      screen.queryByText(/Double-click any highlighted concept/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('pauses focus refresh during dictation/IME composition and submits composed follow-up text', async () => {
+    const subj = makeIntegrationSubject();
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('treeitem', { name: 'Root Auth' })).toBeInTheDocument();
+    });
+
+    const input = screen.getByLabelText('Ask a branch question') as HTMLInputElement;
+    const pollsBefore = host.callServerTool.mock.calls.filter(
+      (c) => c[0].name === 'get_subject_status',
+    ).length;
+
+    fireEvent.compositionStart(input);
+    fireEvent.focus(window);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const pollsDuringComposition = host.callServerTool.mock.calls.filter(
+      (c) => c[0].name === 'get_subject_status',
+    ).length;
+    expect(pollsDuringComposition).toBe(pollsBefore);
+
+    fireEvent.input(input, { target: { value: 'Dictated follow-up question' } });
+    fireEvent.compositionEnd(input);
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'create_pending_node',
+          arguments: expect.objectContaining({ question: 'Dictated follow-up question' }),
+        }),
+      );
+    });
+    expect(input.value).toBe('');
   });
 
   it('opens citations with percent-encoded file:// URI and falls back to toast on -32601 or isError', async () => {

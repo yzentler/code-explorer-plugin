@@ -22,6 +22,8 @@ export interface AppProps {
 }
 
 const GLOBAL_MAX_ACTIVE = 2;
+const SIDEBAR_MIN_WIDTH = 200;
+const SIDEBAR_MAX_WIDTH = 520;
 const ToggleAuxPaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 function toPercentEncodedFileUri(absPath: string): string {
@@ -55,6 +57,7 @@ export function App({ bridge }: AppProps) {
   const canGenerate = Boolean(capabilities?.message);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(260);
   const [subjects, setSubjects] = useState<SubjectSummary[]>([]);
   const [hostRoots, setHostRoots] = useState<string[]>([]);
   const [recentWorkspaceRoots, setRecentWorkspaceRoots] = useState<string[]>([]);
@@ -74,6 +77,7 @@ export function App({ bridge }: AppProps) {
   const lastConceptClickRef = useRef<{ key: string; at: number } | null>(null);
   const dispatchingRef = useRef(false);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isComposingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -388,10 +392,11 @@ export function App({ bridge }: AppProps) {
 
   useEffect(() => {
     const onFocus = () => {
+      if (isComposingRef.current) return;
       void pollSubjectStatus();
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !isComposingRef.current) {
         void pollSubjectStatus();
       }
     };
@@ -616,24 +621,56 @@ export function App({ bridge }: AppProps) {
     void navigateToNode(history[nextIdx], false);
   };
 
+  const handleStartResizeSidebar = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = sidebarWidth;
+      const onMouseMove = (moveEvent: MouseEvent) => {
+        const nextWidth = Math.min(
+          SIDEBAR_MAX_WIDTH,
+          Math.max(SIDEBAR_MIN_WIDTH, startWidth + (moveEvent.clientX - startX)),
+        );
+        setSidebarWidth(nextWidth);
+      };
+      const onMouseUp = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+      };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+    [sidebarWidth],
+  );
+
   return (
     <div className="ce-shell">
       {sidebarOpen && (
-        <Sidebar
-          subjects={subjects}
-          activeSubject={activeSubject}
-          activeNodeId={activeNodeId}
-          canGenerate={canGenerate}
-          nowMs={nowMs}
-          onOpenNewSubject={() => setNewSubjectOpen(true)}
-          onSelectSubject={(id) => void handleSelectSubject(id)}
-          onDeleteSubject={(id) => void handleDeleteSubject(id)}
-          onSelectNode={(id) => void navigateToNode(id, true)}
-          onPruneNode={(id) => void handlePruneNode(id)}
-          onExportJson={() => void handleExportJson()}
-          onOpenImport={() => setImportOpen(true)}
-          onExportMarkdown={() => void handleExportMarkdown()}
-        />
+        <>
+          <Sidebar
+            subjects={subjects}
+            activeSubject={activeSubject}
+            activeNodeId={activeNodeId}
+            canGenerate={canGenerate}
+            nowMs={nowMs}
+            width={sidebarWidth}
+            onOpenNewSubject={() => setNewSubjectOpen(true)}
+            onSelectSubject={(id) => void handleSelectSubject(id)}
+            onDeleteSubject={(id) => void handleDeleteSubject(id)}
+            onSelectNode={(id) => void navigateToNode(id, true)}
+            onPruneNode={(id) => void handlePruneNode(id)}
+            onExportJson={() => void handleExportJson()}
+            onOpenImport={() => setImportOpen(true)}
+            onExportMarkdown={() => void handleExportMarkdown()}
+          />
+          <div
+            className="ce-sidebar-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            onMouseDown={handleStartResizeSidebar}
+          />
+        </>
       )}
 
       <div className="ce-workspace">
@@ -665,6 +702,9 @@ export function App({ bridge }: AppProps) {
             onRetry={() => void handleRetry()}
             onCancelWork={() => void handleCancelWork()}
             onOpenCitation={(c) => void handleOpenCitation(c)}
+            onComposingChange={(composing) => {
+              isComposingRef.current = composing;
+            }}
           />
         ) : (
           <main className="ce-empty-state">
