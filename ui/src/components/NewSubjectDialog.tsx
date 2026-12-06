@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { GroundingKind } from '../types.js';
+import type { DirectoryListing, GroundingKind } from '../types.js';
 
 export interface NewSubjectDialogProps {
   open: boolean;
   hostRoots: string[];
   recentWorkspaceRoots?: string[];
   onClose: () => void;
+  onBrowseDirectory?: (dirPath?: string) => Promise<DirectoryListing>;
   onCreate: (args: {
     initialQuestion: string;
     workspaceRoot?: string;
@@ -18,6 +19,7 @@ export function NewSubjectDialog({
   hostRoots,
   recentWorkspaceRoots = [],
   onClose,
+  onBrowseDirectory,
   onCreate,
 }: NewSubjectDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -28,6 +30,10 @@ export function NewSubjectDialog({
   const [grounding, setGrounding] = useState<GroundingKind>('codebase');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerListing, setPickerListing] = useState<DirectoryListing | null>(null);
 
   useEffect(() => {
     if (hostRoots.length > 0) {
@@ -42,6 +48,8 @@ export function NewSubjectDialog({
     if (!dlg) return;
     if (open) {
       setError(null);
+      setPickerOpen(false);
+      setPickerError(null);
       if (typeof dlg.showModal === 'function') {
         if (!dlg.open) dlg.showModal();
       } else {
@@ -56,6 +64,29 @@ export function NewSubjectDialog({
       }
     }
   }, [open]);
+
+  const loadDirectory = async (dirPath?: string) => {
+    if (!onBrowseDirectory) return;
+    setPickerLoading(true);
+    setPickerError(null);
+    try {
+      const listing = await onBrowseDirectory(dirPath);
+      setPickerListing(listing);
+    } catch (err) {
+      setPickerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickerLoading(false);
+    }
+  };
+
+  const handleTogglePicker = () => {
+    if (pickerOpen) {
+      setPickerOpen(false);
+      return;
+    }
+    setPickerOpen(true);
+    void loadDirectory(selectedRoot.trim() || undefined);
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -125,15 +156,92 @@ export function NewSubjectDialog({
                 </select>
               ) : (
                 <>
-                  <input
-                    id="ce-subject-root"
-                    type="text"
-                    list="ce-recent-roots"
-                    required
-                    value={selectedRoot}
-                    placeholder="/path/to/your/repo or ~/projects/my-repo"
-                    onChange={(e) => setSelectedRoot(e.target.value)}
-                  />
+                  <div className="ce-input-row">
+                    <input
+                      id="ce-subject-root"
+                      type="text"
+                      list="ce-recent-roots"
+                      required
+                      value={selectedRoot}
+                      placeholder="/path/to/your/repo or ~/projects/my-repo"
+                      onChange={(e) => setSelectedRoot(e.target.value)}
+                    />
+                    {onBrowseDirectory && (
+                      <button
+                        type="button"
+                        className="ce-browse-btn"
+                        onClick={handleTogglePicker}
+                        aria-expanded={pickerOpen}
+                      >
+                        Browse…
+                      </button>
+                    )}
+                  </div>
+                  {pickerOpen && (
+                    <div className="ce-file-picker" role="region" aria-label="Folder and file picker">
+                      <div className="ce-picker-header">
+                        <span className="ce-picker-path" title={pickerListing?.currentPath ?? ''}>
+                          {pickerListing?.currentPath ?? 'Loading…'}
+                        </span>
+                        <div className="ce-picker-controls">
+                          <button
+                            type="button"
+                            disabled={pickerLoading || !pickerListing?.parentPath}
+                            onClick={() =>
+                              pickerListing?.parentPath && void loadDirectory(pickerListing.parentPath)
+                            }
+                          >
+                            Up
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pickerLoading || !pickerListing}
+                            onClick={() => {
+                              if (!pickerListing) return;
+                              setSelectedRoot(pickerListing.currentPath);
+                              setPickerOpen(false);
+                            }}
+                          >
+                            Use This Folder
+                          </button>
+                        </div>
+                      </div>
+                      {pickerError && (
+                        <p className="ce-picker-error" role="status">
+                          {pickerError}
+                        </p>
+                      )}
+                      {pickerLoading ? (
+                        <p className="ce-picker-empty">Loading…</p>
+                      ) : pickerListing && pickerListing.entries.length > 0 ? (
+                        <ul className="ce-picker-list">
+                          {pickerListing.entries.map((entry) => (
+                            <li key={entry.path}>
+                              <button
+                                type="button"
+                                className={`ce-picker-entry ce-picker-${entry.kind}`}
+                                onClick={() => {
+                                  if (entry.kind === 'directory') {
+                                    void loadDirectory(entry.path);
+                                  } else {
+                                    setSelectedRoot(pickerListing.currentPath);
+                                    setPickerOpen(false);
+                                  }
+                                }}
+                              >
+                                <span aria-hidden="true">
+                                  {entry.kind === 'directory' ? '📁 ' : '📄 '}
+                                </span>
+                                {entry.name}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        !pickerError && <p className="ce-picker-empty">Empty folder</p>
+                      )}
+                    </div>
+                  )}
                   {recentWorkspaceRoots.length > 0 && (
                     <datalist id="ce-recent-roots">
                       {recentWorkspaceRoots.map((r) => (

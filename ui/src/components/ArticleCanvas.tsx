@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { countWords, parseConceptSegments } from '../concepts.js';
+import { countWords } from '../concepts.js';
 import type { Citation, Subject, TreeNode, VerificationStatus } from '../types.js';
+import { MarkdownBody } from './MarkdownBody.js';
 
 export interface ArticleCanvasProps {
   subject: Subject;
@@ -11,6 +12,7 @@ export interface ArticleCanvasProps {
   onBranchConcept: (label: string) => void;
   onAskFollowUp: (question: string) => void;
   onReverify: () => void;
+  onChangeWordCount?: (targetWordCount: number) => void;
   onRetry: () => void;
   onCancelWork: () => void;
   onOpenCitation: (citation: Citation) => void;
@@ -32,6 +34,7 @@ export function ArticleCanvas({
   onBranchConcept,
   onAskFollowUp,
   onReverify,
+  onChangeWordCount,
   onRetry,
   onCancelWork,
   onOpenCitation,
@@ -39,6 +42,8 @@ export function ArticleCanvas({
   const [followUp, setFollowUp] = useState('');
   const [selectionPhrase, setSelectionPhrase] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [wordPickerOpen, setWordPickerOpen] = useState(false);
+  const [customWords, setCustomWords] = useState('300');
 
   const isRoot = node.id === subject.rootNodeId;
   const children = node.childIds
@@ -82,7 +87,19 @@ export function ArticleCanvas({
         <div className="ce-article-header">
           <div className="ce-article-meta">
             <span className="ce-eyebrow">{isRoot ? 'ROOT CONCEPT' : 'SUB-CONCEPT'}</span>
-            <span className="ce-word-count">~{words} words</span>
+            <button
+              type="button"
+              className="ce-word-count-btn"
+              disabled={!canGenerate || isPending || node.status !== 'ready' || !onChangeWordCount}
+              aria-expanded={wordPickerOpen}
+              title="Click to adjust target word count (±15%)"
+              onClick={() => {
+                setCustomWords(String(node.targetWordCount ?? (words || 300)));
+                setWordPickerOpen((v) => !v);
+              }}
+            >
+              ~{words} words
+            </button>
           </div>
           <div className="ce-header-actions">
             <span className={`ce-badge ${badge.className}`}>{badge.label}</span>
@@ -98,6 +115,50 @@ export function ArticleCanvas({
         </div>
 
         <h1 className="ce-article-title">{node.title}</h1>
+
+        {wordPickerOpen && onChangeWordCount && (
+          <div className="ce-word-picker" role="region" aria-label="Target word count">
+            <div className="ce-word-presets">
+              {[150, 300, 600, 1000].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="ce-word-preset-btn"
+                  onClick={() => {
+                    setWordPickerOpen(false);
+                    onChangeWordCount(preset);
+                  }}
+                >
+                  {preset} words
+                </button>
+              ))}
+            </div>
+            <form
+              className="ce-word-custom"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = Number.parseInt(customWords, 10);
+                if (!Number.isFinite(parsed) || parsed < 50 || parsed > 5000) return;
+                setWordPickerOpen(false);
+                onChangeWordCount(parsed);
+              }}
+            >
+              <label htmlFor="ce-custom-words" className="visually-hidden">
+                Custom word count
+              </label>
+              <input
+                id="ce-custom-words"
+                type="number"
+                min={50}
+                max={5000}
+                step={25}
+                value={customWords}
+                onChange={(e) => setCustomWords(e.target.value)}
+              />
+              <button type="submit">Apply (±15%)</button>
+            </form>
+          </div>
+        )}
 
         {node.verification.status === 'discrepancy_found' && node.verification.discrepancySummary && (
           <div className="ce-discrepancy-banner" role="alert">
@@ -179,39 +240,13 @@ export function ArticleCanvas({
           onKeyUp={handleSelectionCheck}
         >
           {node.bodyMarkdown ? (
-            node.bodyMarkdown.split(/\n{2,}/).map((para, pIdx) => {
-              const segments = parseConceptSegments(para, children);
-              return (
-                <p key={pIdx}>
-                  {segments.map((seg, sIdx) => {
-                    if (seg.type === 'text') return <span key={sIdx}>{seg.text}</span>;
-                    if (seg.exploredChildId) {
-                      return (
-                        <button
-                          key={sIdx}
-                          type="button"
-                          className="ce-pill is-explored"
-                          onClick={() => onJumpToNode(seg.exploredChildId!)}
-                        >
-                          {seg.label}
-                        </button>
-                      );
-                    }
-                    return (
-                      <button
-                        key={sIdx}
-                        type="button"
-                        className="ce-pill is-unexplored"
-                        disabled={!canGenerate}
-                        onDoubleClick={() => canGenerate && onBranchConcept(seg.label)}
-                      >
-                        {seg.label}
-                      </button>
-                    );
-                  })}
-                </p>
-              );
-            })
+            <MarkdownBody
+              markdown={node.bodyMarkdown}
+              childrenNodes={children}
+              canGenerate={canGenerate}
+              onJumpToNode={onJumpToNode}
+              onBranchConcept={onBranchConcept}
+            />
           ) : (
             <p className="ce-empty-body">Answer pending…</p>
           )}

@@ -99,6 +99,7 @@ export function createMockHost(opts?: {
             nodeId: n.id,
             queuedKind: n.queuedKind,
             attemptId: n.activeAttemptId,
+            ...(n.targetWordCount ? { targetWordCount: n.targetWordCount } : {}),
           });
         }
       }

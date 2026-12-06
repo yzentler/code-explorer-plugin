@@ -412,6 +412,7 @@ export class ExplorerStore {
             nodeId: node.id,
             queuedKind: node.queuedKind,
             attemptId: node.activeAttemptId,
+            ...(node.targetWordCount ? { targetWordCount: node.targetWordCount } : {}),
           });
         }
       }
@@ -777,6 +778,57 @@ export class ExplorerStore {
     });
   }
 
+  async regenerateNodeWithLength(
+    subjectId: string,
+    nodeId: string,
+    targetWordCount: number,
+  ): Promise<TreeNode> {
+    if (!Number.isInteger(targetWordCount) || targetWordCount < 50 || targetWordCount > 5000) {
+      throw new Error('targetWordCount must be an integer between 50 and 5000.');
+    }
+    return this.mutateSubject(subjectId, (subject) => {
+      const node = subject.nodes[nodeId];
+      if (!node) {
+        throw new Error(`Node "${nodeId}" not found in subject "${subjectId}".`);
+      }
+      if (node.status !== 'ready') {
+        throw new Error(`Cannot regenerate node "${nodeId}" while status is "${node.status}".`);
+      }
+
+      const now = new Date().toISOString();
+      const snapshot: ReadyNodeSnapshot = {
+        title: node.title,
+        summary: node.summary,
+        bodyMarkdown: node.bodyMarkdown,
+        concepts: [...node.concepts],
+        grounding: node.grounding,
+        citations: node.citations.map((c) => ({ ...c })),
+        verification: { ...node.verification, changedFiles: [...node.verification.changedFiles] },
+      };
+
+      const updatedNode: TreeNode = {
+        ...node,
+        status: 'queued',
+        queuedKind: 'research',
+        targetWordCount,
+        dispatchedAt: undefined,
+        activeAttemptId: crypto.randomUUID(),
+        previousReadyState: snapshot,
+        errorMessage: undefined,
+        updatedAt: now,
+      };
+
+      return {
+        nextSubject: {
+          ...subject,
+          updatedAt: now,
+          nodes: { ...subject.nodes, [nodeId]: updatedNode },
+        },
+        result: updatedNode,
+      };
+    });
+  }
+
   async saveVerificationResult(input: {
     subjectId: string;
     nodeId: string;
@@ -954,6 +1006,15 @@ export class ExplorerStore {
       targetQuestion: target.question,
       targetStatus: target.status,
       ...(target.activeAttemptId ? { activeAttemptId: target.activeAttemptId } : {}),
+      ...(target.targetWordCount
+        ? {
+            targetWordCount: target.targetWordCount,
+            targetWordRange: {
+              min: Math.round(target.targetWordCount * 0.85),
+              max: Math.round(target.targetWordCount * 1.15),
+            },
+          }
+        : {}),
       ...(target.status === 'verifying' || target.queuedKind === 'verify'
         ? {
             targetTitle: target.title,

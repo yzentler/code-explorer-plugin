@@ -1,4 +1,5 @@
 import type {
+  DirectoryListing,
   DispatchState,
   GroundingKind,
   HostBridge,
@@ -102,6 +103,18 @@ export const explorerApi = {
   markNodeVerifying(bridge: HostBridge, subjectId: string, nodeId: string) {
     return callTool<{ node: TreeNode }>(bridge, 'mark_node_verifying', { subjectId, nodeId });
   },
+  regenerateNodeWithLength(
+    bridge: HostBridge,
+    subjectId: string,
+    nodeId: string,
+    targetWordCount: number,
+  ) {
+    return callTool<{ node: TreeNode }>(bridge, 'regenerate_node_with_length', {
+      subjectId,
+      nodeId,
+      targetWordCount,
+    });
+  },
   markNodeDispatched(bridge: HostBridge, subjectId: string, nodeId: string, attemptId: string) {
     return callTool<{
       dispatched: boolean;
@@ -159,5 +172,10 @@ export const explorerApi = {
   },
   exportSubjectMarkdown(bridge: HostBridge, subjectId: string) {
     return callTool<{ markdown: string }>(bridge, 'export_subject_markdown', { subjectId });
+  },
+  listDirectory(bridge: HostBridge, dirPath?: string) {
+    return callTool<DirectoryListing>(bridge, 'list_directory', {
+      ...(dirPath ? { path: dirPath } : {}),
+    });
   },
 };

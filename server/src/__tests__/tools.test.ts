@@ -271,3 +271,120 @@ describe('tools — Slice 3.3 & 3.4: open_code_explorer, host roots & end-to-end
     }
   });
 });
+
+describe('tools — list_directory (app-only file/folder picker)', () => {
+  it('lists directories first then files, resolves parent for file paths, and errors on nonexistent path', async () => {
+    const { client, mcpServer, repoDir } = await setupClientAndServer();
+    try {
+      fs.writeFileSync(path.join(repoDir, 'README.md'), '# Repo\n', 'utf8');
+      fs.writeFileSync(path.join(repoDir, '.hidden'), 'secret\n', 'utf8');
+
+      const toolsList = await client.listTools();
+      const listDirTool = toolsList.tools.find((t) => t.name === 'list_directory');
+      expect(listDirTool).toBeDefined();
+      expect((listDirTool?._meta as any)?.ui?.visibility).toEqual(['app']);
+
+      // Directory listing: directories first, then files, hidden excluded by default
+      const dirRes = await client.callTool({
+        name: 'list_directory',
+        arguments: { path: repoDir },
+      });
+      expect(dirRes.isError).toBeFalsy();
+      const dirData = dirRes.structuredContent as {
+        currentPath: string;
+        parentPath: string | null;
+        entries: Array<{ name: string; path: string; kind: 'directory' | 'file' }>;
+      };
+      expect(dirData.currentPath).toBe(repoDir);
+      expect(dirData.parentPath).toBe(path.dirname(repoDir));
+      expect(dirData.entries).toEqual([
+        { name: 'src', path: path.join(repoDir, 'src'), kind: 'directory' },
+        { name: 'README.md', path: path.join(repoDir, 'README.md'), kind: 'file' },
+      ]);
+
+      // Passing a file path lists its parent directory
+      const fileRes = await client.callTool({
+        name: 'list_directory',
+        arguments: { path: path.join(repoDir, 'src', 'app.ts') },
+      });
+      expect(fileRes.isError).toBeFalsy();
+      const fileData = fileRes.structuredContent as typeof dirData;
+      expect(fileData.currentPath).toBe(path.join(repoDir, 'src'));
+      expect(fileData.entries).toEqual([
+        { name: 'app.ts', path: path.join(repoDir, 'src', 'app.ts'), kind: 'file' },
+      ]);
+
+      // Nonexistent path returns isError
+      const badRes = await client.callTool({
+        name: 'list_directory',
+        arguments: { path: path.join(repoDir, 'does-not-exist') },
+      });
+      expect(badRes.isError).toBe(true);
+    } finally {
+      await mcpServer.close();
+    }
+  });
+});
+
+describe('tools — regenerate_node_with_length (target word count ±15%)', () => {
+  it('queues ready node for research with targetWordCount and exposes ±15% range in get_branch_context', async () => {
+    const { client, mcpServer, repoDir } = await setupClientAndServer();
+    try {
+      const toolsList = await client.listTools();
+      const regenTool = toolsList.tools.find((t) => t.name === 'regenerate_node_with_length');
+      expect(regenTool).toBeDefined();
+      expect((regenTool?._meta as any)?.ui?.visibility).toEqual(['app']);
+
+      // Create subject and complete root node
+      const created = await client.callTool({
+        name: 'create_subject',
+        arguments: {
+          initialQuestion: 'How does boot work?',
+          workspaceRoot: repoDir,
+          grounding: 'codebase',
+        },
+      });
+      const { subject, rootNodeId, attemptId } = created.structuredContent as any;
+      await client.callTool({
+        name: 'mark_node_dispatched',
+        arguments: { subjectId: subject.id, nodeId: rootNodeId, attemptId },
+      });
+      await client.callTool({
+        name: 'save_node_answer',
+        arguments: {
+          subjectId: subject.id,
+          nodeId: rootNodeId,
+          attemptId,
+          title: 'Boot Flow',
+          summary: 'Summary.',
+          bodyMarkdown: 'Initial body.',
+          grounding: 'codebase',
+          citations: [{ filePath: 'src/app.ts', startLine: 1, endLine: 3 }],
+          verificationNotes: 'Verified.',
+        },
+      });
+
+      // Regenerate with targetWordCount: 200
+      const regenRes = await client.callTool({
+        name: 'regenerate_node_with_length',
+        arguments: { subjectId: subject.id, nodeId: rootNodeId, targetWordCount: 200 },
+      });
+      expect(regenRes.isError).toBeFalsy();
+      const regenNode = (regenRes.structuredContent as any).node;
+      expect(regenNode.status).toBe('queued');
+      expect(regenNode.queuedKind).toBe('research');
+      expect(regenNode.targetWordCount).toBe(200);
+
+      // get_branch_context includes targetWordCount and ±15% range (170..230)
+      const ctxRes = await client.callTool({
+        name: 'get_branch_context',
+        arguments: { subjectId: subject.id, nodeId: rootNodeId },
+      });
+      const ctx = ctxRes.structuredContent as any;
+      expect(ctx.targetWordCount).toBe(200);
+      expect(ctx.targetWordRange).toEqual({ min: 170, max: 230 });
+    } finally {
+      await mcpServer.close();
+    }
+  });
+});

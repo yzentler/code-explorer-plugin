@@ -124,13 +124,17 @@ export function App({ bridge }: AppProps) {
             );
           }
 
+          const lengthHint = item.targetWordCount
+            ? ` Target length: ~${item.targetWordCount} words (within 15%: ${Math.round(item.targetWordCount * 0.85)}–${Math.round(item.targetWordCount * 1.15)} words).`
+            : '';
           const prompt =
             item.queuedKind === 'verify'
               ? `Use the code-explorer skill to adversarially Re-verify node "${item.nodeId}" in subject "${item.subjectId}" with attemptId "${item.attemptId}". Call get_branch_context first, check every claim against the current codebase, and call save_verification_result.`
-              : `Use the code-explorer skill to research and complete node "${item.nodeId}" in subject "${item.subjectId}" with attemptId "${item.attemptId}". Call get_branch_context first, verify all claims against the codebase, and call save_node_answer.`;
+              : `Use the code-explorer skill to research and complete node "${item.nodeId}" in subject "${item.subjectId}" with attemptId "${item.attemptId}". Call get_branch_context first, verify all claims against the codebase, and call save_node_answer.${lengthHint}`;
 
           try {
             await bridge.sendMessage({
+              role: 'user',
               content: [{ type: 'text', text: prompt }],
               _meta: { 'com.google.antigravity/message': { target: 'new' } },
             });
@@ -401,6 +405,30 @@ export function App({ bridge }: AppProps) {
       list.dispatchState.globalActiveSlotCount,
     );
   }, [activeNodeId, activeSubject, bridge, canGenerate, dispatchQueuedWork]);
+
+  const handleChangeWordCount = useCallback(
+    async (targetWordCount: number) => {
+      if (!activeSubject || !activeNodeId || !canGenerate) return;
+      await explorerApi.regenerateNodeWithLength(
+        bridge,
+        activeSubject.id,
+        activeNodeId,
+        targetWordCount,
+      );
+      const [{ subject }, list] = await Promise.all([
+        explorerApi.getSubject(bridge, activeSubject.id, activeNodeId),
+        explorerApi.listSubjects(bridge),
+      ]);
+      if (!mountedRef.current) return;
+      setActiveSubject(subject);
+      setSubjects(list.index.subjects);
+      await dispatchQueuedWork(
+        list.dispatchState.queuedNodes,
+        list.dispatchState.globalActiveSlotCount,
+      );
+    },
+    [activeNodeId, activeSubject, bridge, canGenerate, dispatchQueuedWork],
+  );
 
   const handleRetry = useCallback(async () => {
     if (!activeSubject || !activeNodeId || !canGenerate) return;
@@ -677,6 +705,7 @@ export function App({ bridge }: AppProps) {
             onBranchConcept={(label) => void handleCreateBranch(label, true)}
             onAskFollowUp={(q) => void handleCreateBranch(q, false)}
             onReverify={() => void handleReverify()}
+            onChangeWordCount={(count) => void handleChangeWordCount(count)}
             onRetry={() => void handleRetry()}
             onCancelWork={() => void handleCancelWork()}
             onOpenCitation={(c) => void handleOpenCitation(c)}
@@ -694,6 +723,7 @@ export function App({ bridge }: AppProps) {
         hostRoots={hostRoots}
         recentWorkspaceRoots={recentWorkspaceRoots}
         onClose={() => setNewSubjectOpen(false)}
+        onBrowseDirectory={(dirPath) => explorerApi.listDirectory(bridge, dirPath)}
         onCreate={handleCreateSubject}
       />
 

@@ -10,7 +10,8 @@ Use this skill whenever triggered by a **Code Explorer** background worker promp
 ## Core Rules
 
 1. **Always fetch branch context first:**
-   - For background workers (`save_node_answer` / `save_verification_result`), call `get_branch_context({ subjectId, nodeId })` first to obtain the linear `Root -> Parent` ancestor path, `workspaceRoot`, `activeAttemptId`, `existingChildTitles`, and (for `Re-verify`) the existing node body and citations.
+   - For background workers (`save_node_answer` / `save_verification_result`), call `get_branch_context({ subjectId, nodeId })` first to obtain the linear `Root -> Parent` ancestor path, `workspaceRoot`, `activeAttemptId`, `existingChildTitles`, optional `targetWordCount` / `targetWordRange`, and (for `Re-verify`) the existing node body and citations.
+   - If `targetWordRange` (`{ min, max }`) is present, write `bodyMarkdown` so its word count stays within `min`–`max` words (±15% of `targetWordCount`).
    - Do not invent facts from memory or rely on sibling branches.
 
 2. **Read and verify against the real codebase:**
