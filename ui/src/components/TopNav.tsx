@@ -6,15 +6,12 @@ export interface TopNavProps {
   canGoForward: boolean;
   hasParent: boolean;
   isRoot: boolean;
-  showMicToggle: boolean;
-  micLinked: boolean;
   onToggleSidebar: () => void;
   onBack: () => void;
   onForward: () => void;
   onParent: () => void;
   onRoot: () => void;
   onSelectBreadcrumb: (nodeId: string) => void;
-  onToggleMicLink: () => void;
 }
 
 export function TopNav({
@@ -23,15 +20,12 @@ export function TopNav({
   canGoForward,
   hasParent,
   isRoot,
-  showMicToggle,
-  micLinked,
   onToggleSidebar,
   onBack,
   onForward,
   onParent,
   onRoot,
   onSelectBreadcrumb,
-  onToggleMicLink,
 }: TopNavProps) {
   return (
     <header className="ce-topnav">
@@ -94,17 +88,6 @@ export function TopNav({
           </span>
         ))}
       </nav>
-
-      {showMicToggle && (
-        <button
-          type="button"
-          className={`ce-mic-btn${micLinked ? ' is-active' : ''}`}
-          aria-pressed={micLinked}
-          onClick={onToggleMicLink}
-        >
-          {micLinked ? 'Mic Linked' : 'Link Chat Mic'}
-        </button>
-      )}
     </header>
   );
 }
