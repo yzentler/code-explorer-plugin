@@ -123,6 +123,22 @@ export interface DirectoryListing {
   entries: DirectoryEntry[];
 }
 
+export interface CitationSnippetLine {
+  lineNumber: number;
+  text: string;
+  highlighted: boolean;
+}
+
+export interface CitationSnippet {
+  filePath: string;
+  absolutePath: string;
+  startLine: number;
+  endLine: number;
+  snippetStartLine: number;
+  totalLines: number;
+  lines: CitationSnippetLine[];
+}
+
 export interface HostBridge {
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<{
     isError?: boolean;

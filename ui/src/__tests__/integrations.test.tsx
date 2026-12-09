@@ -186,7 +186,33 @@ describe('integrations — Slice 4.5: isolation, focus/visibility sync, citation
     expect(input.value).toBe('');
   });
 
-  it('opens citations with percent-encoded file:// URI and falls back to toast on -32601 or isError', async () => {
+  it('accepts any custom word count between 50 and 5000 (not just multiples of 25) and shows toast on error', async () => {
+    const subj = makeIntegrationSubject();
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /~\d+ words/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /~\d+ words/i }));
+    const customInput = screen.getByLabelText('Custom word count') as HTMLInputElement;
+    expect(customInput.step).toBe('1');
+
+    fireEvent.change(customInput, { target: { value: '180' } });
+    fireEvent.click(screen.getByRole('button', { name: /Apply/i }));
+
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'regenerate_node_with_length',
+          arguments: expect.objectContaining({ targetWordCount: 180 }),
+        }),
+      );
+    });
+  });
+
+  it('opens highlighted citation preview modal and opens full file with percent-encoded file:// URI or toast fallback', async () => {
     const subj = makeIntegrationSubject();
     const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
 
@@ -197,6 +223,22 @@ describe('integrations — Slice 4.5: isolation, focus/visibility sync, citation
 
     const chip = screen.getByRole('button', { name: /src\/auth file\.ts:10-24/i });
     fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Cited code lines' })).toBeInTheDocument();
+    });
+
+    // Cited lines 10..24 are highlighted; context line 9 is not
+    const codeRegion = screen.getByRole('region', { name: 'Cited code lines' });
+    const rows = Array.from(codeRegion.querySelectorAll('[data-highlighted]'));
+    const line10Row = rows.find((el) => el.textContent === '10line 10 of src/auth file.ts');
+    const line9Row = rows.find((el) => el.textContent === '9line 9 of src/auth file.ts');
+    expect(line10Row).toHaveAttribute('data-highlighted', 'true');
+    expect(line9Row).toHaveAttribute('data-highlighted', 'false');
+
+    // Clicking "Open full file" calls toggle-aux-pane
+    const openFullBtn = screen.getByRole('button', { name: /Open full file/i });
+    fireEvent.click(openFullBtn);
 
     await waitFor(() => {
       expect(host.request).toHaveBeenCalledWith(
@@ -213,16 +255,83 @@ describe('integrations — Slice 4.5: isolation, focus/visibility sync, citation
 
     // Reject with -32601 -> fallback toast displays path & lines
     host.request.mockRejectedValueOnce(new Error('-32601 Method not found'));
-    fireEvent.click(chip);
+    fireEvent.click(openFullBtn);
     await waitFor(() => {
       expect(screen.getByText(/src\/auth file\.ts:10-24/i, { selector: '.ce-toast span' })).toBeInTheDocument();
     });
 
     // Return isError: true -> fallback toast displays path & lines
     host.request.mockResolvedValueOnce({ isError: true });
-    fireEvent.click(chip);
+    fireEvent.click(openFullBtn);
     await waitFor(() => {
       expect(screen.getByText(/src\/auth file\.ts:10-24/i, { selector: '.ce-toast span' })).toBeInTheDocument();
+    });
+  });
+
+  it('makes inline code mentions of cited functions and files clickable to open citation preview', async () => {
+    const subj = makeIntegrationSubject();
+    subj.nodes.root.bodyMarkdown =
+      'Calls `verifySession()` inside `src/auth file.ts` and references `src/other.ts:5-8`.';
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'verifySession()' })).toBeInTheDocument();
+    });
+
+    // Clicking cited function opens citation preview at lines 10-24
+    fireEvent.click(screen.getByRole('button', { name: 'verifySession()' }));
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'read_citation_snippet',
+          arguments: expect.objectContaining({
+            filePath: 'src/auth file.ts',
+            startLine: 10,
+            endLine: 24,
+          }),
+        }),
+      );
+    });
+
+    // Clicking explicit file:line opens citation preview at lines 5-8
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'src/other.ts:5-8' }));
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'read_citation_snippet',
+          arguments: expect.objectContaining({
+            filePath: 'src/other.ts',
+            startLine: 5,
+            endLine: 8,
+          }),
+        }),
+      );
+    });
+  });
+
+  it('makes uncited function calls like offlineOutbox.retryFailed() clickable via resolve_code_reference', async () => {
+    const subj = makeIntegrationSubject();
+    subj.nodes.root.bodyMarkdown = 'Calls `offlineOutbox.retryFailed()` when retrying.';
+    const host = createMockHost({ subjects: [subj], hostRoots: ['/workspace/my repo'] });
+
+    render(<App bridge={host.bridge} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'offlineOutbox.retryFailed()' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'offlineOutbox.retryFailed()' }));
+    await waitFor(() => {
+      expect(host.callServerTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'resolve_code_reference',
+          arguments: expect.objectContaining({
+            subjectId: 's1',
+            reference: 'offlineOutbox.retryFailed()',
+          }),
+        }),
+      );
     });
   });
 

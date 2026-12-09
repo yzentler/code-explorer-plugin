@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { explorerApi } from './api.js';
 import { ArticleCanvas } from './components/ArticleCanvas.js';
+import { CitationPreviewModal } from './components/CitationPreviewModal.js';
 import { ImportModal } from './components/ImportModal.js';
 import { NewSubjectDialog } from './components/NewSubjectDialog.js';
 import { Sidebar } from './components/Sidebar.js';
@@ -9,6 +10,7 @@ import { TopNav } from './components/TopNav.js';
 import { normalizeConceptLabel } from './concepts.js';
 import type {
   Citation,
+  CitationSnippet,
   GroundingKind,
   HostBridge,
   QueuedNodeRef,
@@ -67,6 +69,10 @@ export function App({ bridge }: AppProps) {
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [newSubjectOpen, setNewSubjectOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
+  const [previewSnippet, setPreviewSnippet] = useState<CitationSnippet | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; undoToken?: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -424,28 +430,45 @@ export function App({ bridge }: AppProps) {
     );
   }, [activeNodeId, activeSubject, bridge, canGenerate, dispatchQueuedWork]);
 
+  const showToast = useCallback((message: string, undoToken?: string, timeoutMs = 10_000) => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setToast({ message, undoToken });
+    undoTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setToast(null);
+    }, timeoutMs);
+  }, []);
+
   const handleChangeWordCount = useCallback(
     async (targetWordCount: number) => {
       if (!activeSubject || !activeNodeId || !canGenerate) return;
-      await explorerApi.regenerateNodeWithLength(
-        bridge,
-        activeSubject.id,
-        activeNodeId,
-        targetWordCount,
-      );
-      const [{ subject }, list] = await Promise.all([
-        explorerApi.getSubject(bridge, activeSubject.id, activeNodeId),
-        explorerApi.listSubjects(bridge),
-      ]);
-      if (!mountedRef.current) return;
-      setActiveSubject(subject);
-      setSubjects(list.index.subjects);
-      await dispatchQueuedWork(
-        list.dispatchState.queuedNodes,
-        list.dispatchState.globalActiveSlotCount,
-      );
+      try {
+        await explorerApi.regenerateNodeWithLength(
+          bridge,
+          activeSubject.id,
+          activeNodeId,
+          targetWordCount,
+        );
+        const [{ subject }, list] = await Promise.all([
+          explorerApi.getSubject(bridge, activeSubject.id, activeNodeId),
+          explorerApi.listSubjects(bridge),
+        ]);
+        if (!mountedRef.current) return;
+        setActiveSubject(subject);
+        setSubjects(list.index.subjects);
+        await dispatchQueuedWork(
+          list.dispatchState.queuedNodes,
+          list.dispatchState.globalActiveSlotCount,
+        );
+      } catch (err) {
+        if (mountedRef.current) {
+          showToast(err instanceof Error ? err.message : 'Failed to regenerate with target word count.');
+        }
+      }
     },
-    [activeNodeId, activeSubject, bridge, canGenerate, dispatchQueuedWork],
+    [activeNodeId, activeSubject, bridge, canGenerate, dispatchQueuedWork, showToast],
   );
 
   const handleRetry = useCallback(async () => {
@@ -483,17 +506,6 @@ export function App({ bridge }: AppProps) {
       await syncFromOpen();
     }
   }, [activeNodeId, activeSubject, bridge, syncFromOpen]);
-
-  const showToast = useCallback((message: string, undoToken?: string, timeoutMs = 10_000) => {
-    if (undoTimerRef.current) {
-      clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
-    }
-    setToast({ message, undoToken });
-    undoTimerRef.current = setTimeout(() => {
-      if (mountedRef.current) setToast(null);
-    }, timeoutMs);
-  }, []);
 
   const handlePruneNode = useCallback(
     async (nodeId: string) => {
@@ -544,7 +556,7 @@ export function App({ bridge }: AppProps) {
     [bridge, syncFromOpen],
   );
 
-  const handleOpenCitation = useCallback(
+  const handleOpenFullCitationFile = useCallback(
     async (citation: Citation) => {
       const fallbackText = `${citation.filePath}:${citation.startLine}-${citation.endLine}`;
       const absPath =
@@ -574,6 +586,78 @@ export function App({ bridge }: AppProps) {
       }
     },
     [activeSubject?.workspaceRoot, bridge, showToast],
+  );
+
+  const handleOpenCitation = useCallback(
+    async (citation: Citation) => {
+      if (!activeSubject) {
+        await handleOpenFullCitationFile(citation);
+        return;
+      }
+      setPreviewCitation(citation);
+      setPreviewSnippet(null);
+      setPreviewError(null);
+      setPreviewLoading(true);
+      try {
+        const snippet = await explorerApi.readCitationSnippet(bridge, {
+          subjectId: activeSubject.id,
+          filePath: citation.filePath,
+          startLine: citation.startLine,
+          endLine: citation.endLine,
+          contextLines: 8,
+        });
+        if (!mountedRef.current) return;
+        setPreviewSnippet(snippet);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setPreviewError(err instanceof Error ? err.message : 'Failed to load citation snippet.');
+      } finally {
+        if (mountedRef.current) setPreviewLoading(false);
+      }
+    },
+    [activeSubject, bridge, handleOpenFullCitationFile],
+  );
+
+  const handleOpenCodeReference = useCallback(
+    async (reference: string) => {
+      if (!activeSubject) return;
+      const placeholder: Citation = {
+        filePath: reference,
+        startLine: 1,
+        endLine: 1,
+        fileSha256: '',
+        spanSha256: '',
+      };
+      setPreviewCitation(placeholder);
+      setPreviewSnippet(null);
+      setPreviewError(null);
+      setPreviewLoading(true);
+      try {
+        const snippet = await explorerApi.resolveCodeReference(bridge, {
+          subjectId: activeSubject.id,
+          reference,
+          preferredFiles: activeNode?.citations.map((c) => c.filePath) ?? [],
+          contextLines: 8,
+        });
+        if (!mountedRef.current) return;
+        setPreviewCitation({
+          filePath: snippet.filePath,
+          absolutePath: snippet.absolutePath,
+          startLine: snippet.startLine,
+          endLine: snippet.endLine,
+          symbol: reference,
+          fileSha256: '',
+          spanSha256: '',
+        });
+        setPreviewSnippet(snippet);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setPreviewError(err instanceof Error ? err.message : `Could not locate "${reference}".`);
+      } finally {
+        if (mountedRef.current) setPreviewLoading(false);
+      }
+    },
+    [activeNode?.citations, activeSubject, bridge],
   );
 
   const handleExportJson = useCallback(async () => {
@@ -702,6 +786,7 @@ export function App({ bridge }: AppProps) {
             onRetry={() => void handleRetry()}
             onCancelWork={() => void handleCancelWork()}
             onOpenCitation={(c) => void handleOpenCitation(c)}
+            onOpenCodeReference={(ref) => void handleOpenCodeReference(ref)}
             onComposingChange={(composing) => {
               isComposingRef.current = composing;
             }}
@@ -729,6 +814,19 @@ export function App({ bridge }: AppProps) {
         recentWorkspaceRoots={recentWorkspaceRoots}
         onClose={() => setImportOpen(false)}
         onImport={handleImportJson}
+      />
+
+      <CitationPreviewModal
+        citation={previewCitation}
+        snippet={previewSnippet}
+        loading={previewLoading}
+        error={previewError}
+        onClose={() => {
+          setPreviewCitation(null);
+          setPreviewSnippet(null);
+          setPreviewError(null);
+        }}
+        onOpenFullFile={(c) => void handleOpenFullCitationFile(c)}
       />
 
       <div className="ce-toast-region" role="region" aria-label="Notifications" aria-live="polite">

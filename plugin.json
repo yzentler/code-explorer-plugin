@@ -2,7 +2,7 @@
   "name": "code-explorer",
   "displayName": "Code Explorer",
   "description": "Tree-structured, codebase-verified branching discussions with concept drill-downs, pruning, and staleness tracking.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Code Explorer and start a new root concept about this codebase architecture",
