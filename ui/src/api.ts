@@ -1,4 +1,5 @@
 import type {
+  CitationSnippet,
   DirectoryListing,
   DispatchState,
   GroundingKind,
@@ -177,5 +178,28 @@ export const explorerApi = {
     return callTool<DirectoryListing>(bridge, 'list_directory', {
       ...(dirPath ? { path: dirPath } : {}),
     });
+  },
+  readCitationSnippet(
+    bridge: HostBridge,
+    args: {
+      subjectId: string;
+      filePath: string;
+      startLine: number;
+      endLine: number;
+      contextLines?: number;
+    },
+  ) {
+    return callTool<CitationSnippet>(bridge, 'read_citation_snippet', args);
+  },
+  resolveCodeReference(
+    bridge: HostBridge,
+    args: {
+      subjectId: string;
+      reference: string;
+      preferredFiles?: string[];
+      contextLines?: number;
+    },
+  ) {
+    return callTool<CitationSnippet>(bridge, 'resolve_code_reference', args);
   },
 };

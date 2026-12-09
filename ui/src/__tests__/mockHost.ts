@@ -419,6 +419,51 @@ export function createMockHost(opts?: {
         };
       }
 
+      if (name === 'read_citation_snippet') {
+        const startLine = Number(args.startLine ?? 1);
+        const endLine = Number(args.endLine ?? startLine);
+        const filePath = String(args.filePath ?? '');
+        const lines = [];
+        for (let ln = Math.max(1, startLine - 1); ln <= endLine + 1; ln++) {
+          lines.push({
+            lineNumber: ln,
+            text: `line ${ln} of ${filePath}`,
+            highlighted: ln >= startLine && ln <= endLine,
+          });
+        }
+        return {
+          content: [{ type: 'text', text: '{}' }],
+          structuredContent: {
+            filePath,
+            absolutePath: `/workspace/my repo/${filePath}`,
+            startLine,
+            endLine,
+            snippetStartLine: Math.max(1, startLine - 1),
+            totalLines: endLine + 5,
+            lines,
+          },
+        };
+      }
+
+      if (name === 'resolve_code_reference') {
+        const ref = String(args.reference ?? '');
+        return {
+          content: [{ type: 'text', text: '{}' }],
+          structuredContent: {
+            filePath: 'src/offlineOutbox.ts',
+            absolutePath: '/workspace/my repo/src/offlineOutbox.ts',
+            startLine: 42,
+            endLine: 42,
+            snippetStartLine: 41,
+            totalLines: 100,
+            lines: [
+              { lineNumber: 41, text: '// before', highlighted: false },
+              { lineNumber: 42, text: `async ${ref} {`, highlighted: true },
+            ],
+          },
+        };
+      }
+
       return { isError: true, content: [{ type: 'text', text: `Unhandled mock tool: ${name}` }] };
     },
   );

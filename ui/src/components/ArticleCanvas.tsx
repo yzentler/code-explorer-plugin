@@ -16,6 +16,7 @@ export interface ArticleCanvasProps {
   onRetry: () => void;
   onCancelWork: () => void;
   onOpenCitation: (citation: Citation) => void;
+  onOpenCodeReference?: (reference: string) => void;
   onComposingChange?: (composing: boolean) => void;
 }
 
@@ -39,6 +40,7 @@ export function ArticleCanvas({
   onRetry,
   onCancelWork,
   onOpenCitation,
+  onOpenCodeReference,
   onComposingChange,
 }: ArticleCanvasProps) {
   const followUpInputRef = useRef<HTMLInputElement>(null);
@@ -157,7 +159,7 @@ export function ArticleCanvas({
                 type="number"
                 min={50}
                 max={5000}
-                step={25}
+                step={1}
                 value={customWords}
                 onChange={(e) => setCustomWords(e.target.value)}
               />
@@ -246,9 +248,12 @@ export function ArticleCanvas({
             <MarkdownBody
               markdown={node.bodyMarkdown}
               childrenNodes={children}
+              citations={node.citations}
               canGenerate={canGenerate}
               onJumpToNode={onJumpToNode}
               onBranchConcept={onBranchConcept}
+              onOpenCitation={onOpenCitation}
+              onOpenCodeReference={onOpenCodeReference}
             />
           ) : (
             <p className="ce-empty-body">Answer pending…</p>

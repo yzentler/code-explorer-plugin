@@ -387,4 +387,74 @@ describe('tools — regenerate_node_with_length (target word count ±15%)', () =
       await mcpServer.close();
     }
   });
+
+  it('read_citation_snippet returns highlighted lines with context and rejects path traversal', async () => {
+    const { client, mcpServer, repoDir } = await setupClientAndServer();
+    try {
+      const created = await client.callTool({
+        name: 'create_subject',
+        arguments: { initialQuestion: 'Inspect app.ts?', workspaceRoot: repoDir },
+      });
+      const { subject } = created.structuredContent as any;
+
+      const res = await client.callTool({
+        name: 'read_citation_snippet',
+        arguments: {
+          subjectId: subject.id,
+          filePath: 'src/app.ts',
+          startLine: 2,
+          endLine: 3,
+          contextLines: 1,
+        },
+      });
+      expect(res.isError).toBeFalsy();
+      const snippet = res.structuredContent as any;
+      expect(snippet.filePath).toBe('src/app.ts');
+      expect(snippet.startLine).toBe(2);
+      expect(snippet.endLine).toBe(3);
+      expect(snippet.lines.map((l: any) => l.lineNumber)).toEqual([1, 2, 3, 4]);
+      expect(snippet.lines.filter((l: any) => l.highlighted).map((l: any) => l.lineNumber)).toEqual([
+        2, 3,
+      ]);
+
+      const bad = await client.callTool({
+        name: 'read_citation_snippet',
+        arguments: {
+          subjectId: subject.id,
+          filePath: '../../etc/passwd',
+          startLine: 1,
+          endLine: 2,
+        },
+      });
+      expect(bad.isError).toBe(true);
+    } finally {
+      await mcpServer.close();
+    }
+  });
+
+  it('resolve_code_reference locates a function definition in workspace and returns highlighted snippet', async () => {
+    const { client, mcpServer, repoDir } = await setupClientAndServer();
+    try {
+      const created = await client.callTool({
+        name: 'create_subject',
+        arguments: { initialQuestion: 'Find boot?', workspaceRoot: repoDir },
+      });
+      const { subject } = created.structuredContent as any;
+
+      const res = await client.callTool({
+        name: 'resolve_code_reference',
+        arguments: {
+          subjectId: subject.id,
+          reference: 'app.boot()',
+          preferredFiles: ['src/app.ts'],
+        },
+      });
+      expect(res.isError).toBeFalsy();
+      const snippet = res.structuredContent as any;
+      expect(snippet.filePath).toBe('src/app.ts');
+      expect(snippet.lines.some((l: any) => l.highlighted && l.text.includes('boot'))).toBe(true);
+    } finally {
+      await mcpServer.close();
+    }
+  });
 });

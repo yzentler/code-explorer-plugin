@@ -669,6 +669,231 @@ export function createExplorerServer(options: CreateExplorerServerOptions): {
     },
   );
 
+  mcpServer.registerTool(
+    'read_citation_snippet',
+    {
+      description: 'Read a cited file snippet with surrounding context and highlighted line flags.',
+      inputSchema: {
+        subjectId: z.string(),
+        filePath: z.string(),
+        startLine: z.number().int().min(1),
+        endLine: z.number().int().min(1),
+        contextLines: z.number().int().min(0).max(50).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, filePath, startLine, endLine, contextLines }) => {
+      try {
+        const subject = await store.getSubject(subjectId);
+        if (!subject.workspaceRoot) {
+          throw new Error('Subject has no workspaceRoot configured.');
+        }
+        const rootReal = fs.realpathSync(subject.workspaceRoot);
+        const resolved = path.resolve(rootReal, filePath);
+        const realFile = fs.realpathSync(resolved);
+        if (realFile !== rootReal && !realFile.startsWith(rootReal + path.sep)) {
+          throw new Error(`Citation path escapes workspace root: "${filePath}"`);
+        }
+        const raw = fs.readFileSync(realFile, 'utf8');
+        const allLines = raw.split(/\r?\n/);
+        const totalLines = allLines.length;
+        const clampedStart = Math.max(1, Math.min(startLine, totalLines));
+        const clampedEnd = Math.max(clampedStart, Math.min(endLine, totalLines));
+        const ctx = contextLines ?? 8;
+        const snippetStartLine = Math.max(1, clampedStart - ctx);
+        const snippetEndLine = Math.min(totalLines, clampedEnd + ctx);
+        const lines = [];
+        for (let ln = snippetStartLine; ln <= snippetEndLine; ln++) {
+          lines.push({
+            lineNumber: ln,
+            text: allLines[ln - 1] ?? '',
+            highlighted: ln >= clampedStart && ln <= clampedEnd,
+          });
+        }
+        return jsonResult({
+          filePath,
+          absolutePath: realFile,
+          startLine: clampedStart,
+          endLine: clampedEnd,
+          snippetStartLine,
+          totalLines,
+          lines,
+        });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  mcpServer.registerTool(
+    'resolve_code_reference',
+    {
+      description: 'Resolve an inline function, symbol, or filename reference inside workspaceRoot and return a highlighted snippet.',
+      inputSchema: {
+        subjectId: z.string(),
+        reference: z.string(),
+        preferredFiles: z.array(z.string()).optional(),
+        contextLines: z.number().int().min(0).max(50).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ subjectId, reference, preferredFiles, contextLines }) => {
+      try {
+        const subject = await store.getSubject(subjectId);
+        if (!subject.workspaceRoot) {
+          throw new Error('Subject has no workspaceRoot configured.');
+        }
+        const rootReal = fs.realpathSync(subject.workspaceRoot);
+        const ctx = contextLines ?? 8;
+        const trimmed = reference.trim();
+        const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'target', 'coverage', '.venv', 'venv']);
+
+        const makeSnippet = (relPath: string, realFile: string, startLine: number, endLine: number) => {
+          const allLines = fs.readFileSync(realFile, 'utf8').split(/\r?\n/);
+          const totalLines = allLines.length;
+          const clampedStart = Math.max(1, Math.min(startLine, totalLines));
+          const clampedEnd = Math.max(clampedStart, Math.min(endLine, totalLines));
+          const snippetStartLine = Math.max(1, clampedStart - ctx);
+          const snippetEndLine = Math.min(totalLines, clampedEnd + ctx);
+          const lines = [];
+          for (let ln = snippetStartLine; ln <= snippetEndLine; ln++) {
+            lines.push({
+              lineNumber: ln,
+              text: allLines[ln - 1] ?? '',
+              highlighted: ln >= clampedStart && ln <= clampedEnd,
+            });
+          }
+          return {
+            filePath: relPath,
+            absolutePath: realFile,
+            startLine: clampedStart,
+            endLine: clampedEnd,
+            snippetStartLine,
+            totalLines,
+            lines,
+          };
+        };
+
+        const collectWorkspaceFiles = (maxFiles = 500): { relPath: string; realFile: string }[] => {
+          const results: { relPath: string; realFile: string }[] = [];
+          const seen = new Set<string>();
+          const addIfValid = (rel: string) => {
+            try {
+              const resolved = path.resolve(rootReal, rel);
+              const real = fs.realpathSync(resolved);
+              if (seen.has(real)) return;
+              if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return;
+              const stat = fs.statSync(real);
+              if (!stat.isFile() || stat.size > 512 * 1024) return;
+              seen.add(real);
+              results.push({ relPath: path.relative(rootReal, real).replace(/\\/g, '/'), realFile: real });
+            } catch {
+              // ignore invalid
+            }
+          };
+
+          for (const pref of preferredFiles ?? []) {
+            addIfValid(pref);
+          }
+
+          const queue: string[] = [rootReal];
+          while (queue.length > 0 && results.length < maxFiles) {
+            const dir = queue.shift()!;
+            let entries: fs.Dirent[];
+            try {
+              entries = fs.readdirSync(dir, { withFileTypes: true });
+            } catch {
+              continue;
+            }
+            for (const entry of entries) {
+              if (results.length >= maxFiles) break;
+              if (entry.name.startsWith('.') && entry.name !== '.env') continue;
+              if (entry.isDirectory()) {
+                if (!SKIP_DIRS.has(entry.name)) {
+                  queue.push(path.join(dir, entry.name));
+                }
+              } else if (entry.isFile()) {
+                const full = path.join(dir, entry.name);
+                if (!seen.has(full)) {
+                  addIfValid(path.relative(rootReal, full));
+                }
+              }
+            }
+          }
+          return results;
+        };
+
+        const files = collectWorkspaceFiles();
+
+        // 1. Filename match (e.g. `firestore.rules`, `offlineOutbox.ts`)
+        if (/^[A-Za-z0-9_./ -]+\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(trimmed) && !trimmed.endsWith('()')) {
+          const lower = trimmed.toLowerCase();
+          const matchedFile = files.find(
+            (f) => f.relPath.toLowerCase() === lower || f.relPath.toLowerCase().endsWith(`/${lower}`),
+          );
+          if (matchedFile) {
+            return jsonResult(makeSnippet(matchedFile.relPath, matchedFile.realFile, 1, 15));
+          }
+        }
+
+        // 2. Symbol / function match (e.g. `offlineOutbox.retryFailed()`, `incrementAttempts()`)
+        const clean = trimmed.replace(/\(\)$/, '');
+        const parts = clean.split('.');
+        const symbol = parts[parts.length - 1] ?? clean;
+        const qualifier = parts.length > 1 ? parts[parts.length - 2]?.toLowerCase() : '';
+        const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const defRe = new RegExp(
+          `(?:\\b(?:function|def|fn|func|class|interface|type|const|let|var|async|public|private|protected|static)\\s+${escaped}\\b|\\b${escaped}\\s*(?:=\\s*(?:async\\s*)?\\(|\\([^)]*\\)\\s*(?::\\s*[^{]+)?\\{))`,
+        );
+        const anyRe = new RegExp(`\\b${escaped}\\b`);
+
+        // Prioritize preferred files, then files matching qualifier name, then rest
+        const orderedFiles = [...files].sort((a, b) => {
+          const aPref = (preferredFiles ?? []).includes(a.relPath) ? 0 : 1;
+          const bPref = (preferredFiles ?? []).includes(b.relPath) ? 0 : 1;
+          if (aPref !== bPref) return aPref - bPref;
+          if (qualifier) {
+            const aQual = a.relPath.toLowerCase().includes(qualifier) ? 0 : 1;
+            const bQual = b.relPath.toLowerCase().includes(qualifier) ? 0 : 1;
+            if (aQual !== bQual) return aQual - bQual;
+          }
+          return 0;
+        });
+
+        let fallbackMatch: { relPath: string; realFile: string; line: number } | null = null;
+        for (const f of orderedFiles) {
+          let content: string;
+          try {
+            content = fs.readFileSync(f.realFile, 'utf8');
+          } catch {
+            continue;
+          }
+          if (!content.includes(symbol)) continue;
+          const fileLines = content.split(/\r?\n/);
+          for (let i = 0; i < fileLines.length; i++) {
+            const lineText = fileLines[i];
+            if (defRe.test(lineText)) {
+              return jsonResult(makeSnippet(f.relPath, f.realFile, i + 1, i + 1));
+            }
+            if (!fallbackMatch && anyRe.test(lineText)) {
+              fallbackMatch = { relPath: f.relPath, realFile: f.realFile, line: i + 1 };
+            }
+          }
+        }
+
+        if (fallbackMatch) {
+          return jsonResult(
+            makeSnippet(fallbackMatch.relPath, fallbackMatch.realFile, fallbackMatch.line, fallbackMatch.line),
+          );
+        }
+
+        throw new Error(`Could not locate "${reference}" in workspace.`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
   // --- Model-only tools (["model"]) ---
 
   mcpServer.registerTool(

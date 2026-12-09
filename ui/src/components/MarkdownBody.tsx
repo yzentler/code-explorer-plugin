@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
 import { parseConceptSegments } from '../concepts.js';
-import type { TreeNode } from '../types.js';
+import type { Citation, TreeNode } from '../types.js';
 
 export interface MarkdownBodyProps {
   markdown: string;
   childrenNodes: TreeNode[];
+  citations?: Citation[];
   canGenerate: boolean;
   onJumpToNode: (nodeId: string) => void;
   onBranchConcept: (label: string) => void;
+  onOpenCitation?: (citation: Citation) => void;
+  onOpenCodeReference?: (reference: string) => void;
 }
 
 type Block =
@@ -118,7 +121,69 @@ function parseBlocks(markdown: string): Block[] {
 
 const INLINE_RE = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\([^)]+\))/g;
 
-function renderInlineFormatting(text: string, keyPrefix: string): ReactNode[] {
+const FILE_REF_RE =
+  /^([A-Za-z0-9_./ -]+\.[A-Za-z][A-Za-z0-9]{0,7})(?::(\d+)(?:-(\d+))?)?$/;
+
+function resolveInlineCodeCitation(codeText: string, citations: Citation[]): Citation | null {
+  const trimmed = codeText.trim();
+  if (!trimmed) return null;
+
+  // 1. Match explicit filePath[:start[-end]] against known citations
+  const fileMatch = trimmed.match(FILE_REF_RE);
+  if (fileMatch) {
+    const refPath = fileMatch[1];
+    const parsedStart = fileMatch[2] ? Number.parseInt(fileMatch[2], 10) : undefined;
+    const parsedEnd = fileMatch[3] ? Number.parseInt(fileMatch[3], 10) : parsedStart;
+
+    const exact = citations.find(
+      (c) => c.filePath === refPath || c.filePath.endsWith(`/${refPath}`),
+    );
+    if (exact) {
+      return parsedStart
+        ? { ...exact, startLine: parsedStart, endLine: parsedEnd ?? parsedStart }
+        : exact;
+    }
+
+    // Explicit path with directory separator or line numbers (avoid matching plain "foo.bar" expressions)
+    if (refPath.includes('/') || parsedStart !== undefined) {
+      return {
+        filePath: refPath,
+        startLine: parsedStart ?? 1,
+        endLine: parsedEnd ?? parsedStart ?? 1,
+        fileSha256: '',
+        spanSha256: '',
+      };
+    }
+  }
+
+  // 2. Match cited function / symbol name (e.g. `verifySession()`, `syncEngine.processQueue()`)
+  const cleanSymbol = trimmed.replace(/\(\)$/, '');
+  const shortSymbol = cleanSymbol.includes('.') ? cleanSymbol.split('.').pop()! : cleanSymbol;
+  const symMatch = citations.find((c) => {
+    if (!c.symbol) return false;
+    const cSym = c.symbol.replace(/\(\)$/, '');
+    const cShort = cSym.includes('.') ? cSym.split('.').pop()! : cSym;
+    return cSym === cleanSymbol || cShort === shortSymbol || cSym === shortSymbol;
+  });
+  return symMatch ?? null;
+}
+
+const FUNC_CALL_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*\(\)$/;
+const KNOWN_FILE_EXT_RE =
+  /^[A-Za-z0-9_./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|java|kt|go|rs|rb|php|cs|cpp|c|h|hpp|swift|scala|sql|json|yaml|yml|toml|xml|html|css|scss|md|sh|bash|zsh|rules|env|gradle|properties)$/i;
+
+function isResolvableCodeReference(codeText: string): boolean {
+  const trimmed = codeText.trim();
+  return FUNC_CALL_RE.test(trimmed) || KNOWN_FILE_EXT_RE.test(trimmed);
+}
+
+function renderInlineFormatting(
+  text: string,
+  keyPrefix: string,
+  citations: Citation[],
+  onOpenCitation?: (citation: Citation) => void,
+  onOpenCodeReference?: (reference: string) => void,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let matchIdx = 0;
@@ -131,7 +196,35 @@ function renderInlineFormatting(text: string, keyPrefix: string): ReactNode[] {
     const token = match[0];
     const key = `${keyPrefix}-m-${matchIdx++}`;
     if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(<code key={key}>{token.slice(1, -1)}</code>);
+      const codeText = token.slice(1, -1);
+      const matched = onOpenCitation ? resolveInlineCodeCitation(codeText, citations) : null;
+      if (matched && onOpenCitation) {
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            className="ce-code-link"
+            title={`View ${matched.filePath}:${matched.startLine}-${matched.endLine}`}
+            onClick={() => onOpenCitation(matched)}
+          >
+            <code>{codeText}</code>
+          </button>,
+        );
+      } else if (onOpenCodeReference && isResolvableCodeReference(codeText)) {
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            className="ce-code-link"
+            title={`Locate ${codeText} in workspace`}
+            onClick={() => onOpenCodeReference(codeText)}
+          >
+            <code>{codeText}</code>
+          </button>,
+        );
+      } else {
+        nodes.push(<code key={key}>{codeText}</code>);
+      }
     } else if (
       (token.startsWith('**') && token.endsWith('**')) ||
       (token.startsWith('__') && token.endsWith('__'))
@@ -167,15 +260,28 @@ function renderInlineFormatting(text: string, keyPrefix: string): ReactNode[] {
 export function MarkdownBody({
   markdown,
   childrenNodes,
+  citations = [],
   canGenerate,
   onJumpToNode,
   onBranchConcept,
+  onOpenCitation,
+  onOpenCodeReference,
 }: MarkdownBodyProps) {
   const renderTextWithConcepts = (text: string, keyPrefix: string): ReactNode[] => {
     const segments = parseConceptSegments(text, childrenNodes);
     return segments.map((seg, sIdx) => {
       if (seg.type === 'text') {
-        return <span key={`${keyPrefix}-${sIdx}`}>{renderInlineFormatting(seg.text, `${keyPrefix}-${sIdx}`)}</span>;
+        return (
+          <span key={`${keyPrefix}-${sIdx}`}>
+            {renderInlineFormatting(
+              seg.text,
+              `${keyPrefix}-${sIdx}`,
+              citations,
+              onOpenCitation,
+              onOpenCodeReference,
+            )}
+          </span>
+        );
       }
       if (seg.exploredChildId) {
         return (

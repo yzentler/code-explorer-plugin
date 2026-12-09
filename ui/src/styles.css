@@ -1083,3 +1083,142 @@ dialog::backdrop {
   background: var(--ce-bg-primary);
   color: var(--ce-text-primary);
 }
+
+/* Citation Preview Modal */
+.ce-citation-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 60;
+}
+
+.ce-citation-modal {
+  background: var(--ce-bg-primary);
+  color: var(--ce-text-primary);
+  border: 1px solid var(--ce-border);
+  border-radius: 10px;
+  width: min(820px, 100%);
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+.ce-citation-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ce-border);
+  background: var(--ce-bg-secondary);
+}
+
+.ce-citation-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.ce-citation-modal-symbol {
+  color: var(--ce-text-secondary);
+  font-size: 12px;
+}
+
+.ce-citation-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ce-citation-code-scroll {
+  overflow: auto;
+  padding: 10px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ce-citation-code {
+  width: max-content;
+  min-width: 100%;
+}
+
+.ce-code-line {
+  display: flex;
+  padding: 0 14px 0 0;
+}
+
+.ce-code-line.is-highlighted {
+  background: rgba(59, 130, 246, 0.22);
+  border-left: 3px solid var(--ce-accent);
+}
+
+.ce-code-gutter {
+  width: 48px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-right: 12px;
+  color: var(--ce-text-secondary);
+  user-select: none;
+}
+
+.ce-code-text {
+  white-space: pre;
+}
+
+/* Syntax highlighting tokens */
+.ce-tok-keyword {
+  color: #c678dd;
+  font-weight: 500;
+}
+
+.ce-tok-string {
+  color: #98c379;
+}
+
+.ce-tok-comment {
+  color: #7f848e;
+  font-style: italic;
+}
+
+.ce-tok-number {
+  color: #d19a66;
+}
+
+.ce-tok-type {
+  color: #61afef;
+}
+
+/* Clickable inline code references */
+.ce-code-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: inline;
+}
+
+.ce-code-link code {
+  text-decoration: underline dotted var(--ce-accent);
+  text-underline-offset: 2px;
+}
+
+.ce-code-link:hover code {
+  color: var(--ce-accent);
+  text-decoration-style: solid;
+}
